@@ -1,0 +1,10 @@
+name: facet-merge CodeQL config
+
+# Facet leaves the same two Python rules out, because nearly every alert they raise is a false positive:
+# - py/path-injection: the paths come from Facet and from the settings of the user who runs the program.
+# - py/clear-text-logging-sensitive-data: fires on any variable named like a password, token or secret.
+query-filters:
+  - exclude:
+      id: py/path-injection
+  - exclude:
+      id: py/clear-text-logging-sensitive-data

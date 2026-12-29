@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.egg-info/
+dist/
+.pytest_cache/
+.coverage
+.ruff_cache/
+.mypy_cache/
+.claude/
+node_modules/
+client/.angular/
+src/facet_merge/web/

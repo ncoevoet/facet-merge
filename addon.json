@@ -1,0 +1,7 @@
+{
+  "id": "facet-merge",
+  "name": "facet-merge",
+  "version": "0.1.0",
+  "facet_api": 1,
+  "permissions": ["photos.read"]
+}

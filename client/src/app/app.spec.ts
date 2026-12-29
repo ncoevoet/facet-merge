@@ -1,0 +1,330 @@
+import { HttpErrorResponse, HttpRequest, HttpResponse, provideHttpClient, withInterceptors }
+  from '@angular/common/http';
+import { Clipboard } from '@angular/cdk/clipboard';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of, Subject, throwError } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from './app';
+import { signRequest } from './app.config';
+import type { JobRow, SetRow } from './core/merge-store';
+
+const makeSet = (id: string, more: Partial<SetRow> = {}): SetRow =>
+  ({ id, name: `${id}.cr3`, folder: '/2025/08', kind: 'bracket', kind_name: 'Bracket', frames: 3, merged: '', ...more });
+const makeJob = (id: string, more: Partial<JobRow> = {}): JobRow =>
+  ({ id, name: `${id}.cr3`, state: 'running', step: 'Developing 1 of 3', share: 0.25, seconds: 4, error: '', result: '',
+    format: 'jpeg', ...more });
+
+/** Answers as facet-merge does, and writes down what it was asked. */
+class FakeServer {
+  sets: SetRow[] = [];
+  state = { previews: {} as Record<string, string>, making: [] as string[], frames: [] as string[], jobs: [] as JobRow[] };
+  posts: { url: string; body: unknown }[] = [];
+  signed = true;
+  failure: HttpErrorResponse | null = null;
+  format = 'jpeg';
+  held: Subject<HttpResponse<unknown>> | null = null; // when set, a POST is answered only when the test says so
+  onPost: (what: string, ids: string[]) => void = () => undefined;
+
+  readonly answer = (request: HttpRequest<unknown>) => {
+    this.signed &&= request.headers.get('X-Facet-Merge') === '1';
+    if (this.failure) return throwError(() => this.failure);
+    const what = request.url.replace('/api/', '');
+    if (request.method === 'POST') {
+      this.posts.push({ url: what, body: request.body });
+      this.onPost(what, (request.body as { ids?: string[] }).ids ?? []);
+      return this.held ?? of(new HttpResponse({ status: 204 }));
+    }
+    const body = what === 'sets' ? { sets: this.sets, format: this.format, save_to: '/merged' } : this.state;
+    return of(new HttpResponse({ body: structuredClone(body) }));
+  };
+
+  asked(what: string): unknown[] {
+    return this.posts.filter((post) => post.url === what).map((post) => post.body);
+  }
+}
+
+class FakeIntersectionObserver {
+  static show: (cards: Element[], on: boolean) => void;
+  constructor(look: IntersectionObserverCallback) {
+    FakeIntersectionObserver.show = (cards, on) => look(
+      cards.map((target) => ({ target, isIntersecting: on }) as unknown as IntersectionObserverEntry), this as never);
+  }
+  observe(): void { /* the test says what is on screen */ }
+  unobserve(): void { /* nothing to give back */ }
+  disconnect(): void { /* nothing to give back */ }
+}
+
+describe('App', () => {
+  let server: FakeServer;
+  let page: ComponentFixture<App>;
+  let root: HTMLElement;
+
+  async function open(): Promise<void> {
+    page = TestBed.createComponent(App);
+    root = page.nativeElement;
+    document.body.append(root);
+    await page.whenStable();
+  }
+
+  const cards = () => [...root.querySelectorAll('app-set-card')];
+  const names = () => cards().map((card) => card.getAttribute('aria-label'));
+  const button = (label: string, within: ParentNode = document) =>
+    within.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const picture = (index = 0) => cards()[index]?.querySelector('img')?.getAttribute('src') ?? '';
+
+  async function press(label: string): Promise<void> {
+    const found = button(label);
+    if (!found) throw new Error(`No button: ${label}`);
+    found.focus();
+    found.click();
+    await page.whenStable();
+  }
+
+  async function type(text: string): Promise<void> {
+    const field = root.querySelector<HTMLInputElement>('input[type=search]');
+    if (!field) throw new Error('No search field');
+    field.value = text;
+    field.dispatchEvent(new Event('input'));
+    await page.whenStable();
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+    vi.stubGlobal('ResizeObserver', class { observe(): void { /* no layout here */ } disconnect(): void { /* same */ } });
+    server = new FakeServer();
+    server.sets = [
+      makeSet('a'),
+      makeSet('b', { kind: 'panorama', kind_name: 'Panorama', frames: 9, merged: '/merged/b_pano.jpg' }),
+      makeSet('c', { folder: '/2024/01' }),
+    ];
+    TestBed.configureTestingModule({ providers: [provideHttpClient(withInterceptors([signRequest, server.answer]))] });
+  });
+
+  afterEach(() => {
+    root.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('groups the sets by folder, and says where merged photos go', async () => {
+    await open();
+    expect([...root.querySelectorAll('h2')].map((title) => title.textContent)).toEqual(['/2025/08', '/2024/01']);
+    expect(cards()[1]?.textContent).toContain('Panorama, 9 frames');
+    expect(root.querySelector('header')?.textContent).toContain('in /merged');
+    expect(server.signed).toBe(true);
+  });
+
+  it('shows a folder once, also when its sets do not follow each other', async () => {
+    server.sets.push(makeSet('d'));
+    await open();
+    expect([...root.querySelectorAll('h2')].map((title) => title.textContent)).toEqual(['/2025/08', '/2024/01']);
+    expect(names()).toEqual(['a.cr3', 'b.cr3', 'd.cr3', 'c.cr3']);
+  });
+
+  it('loads the sets as soon as the server answers', async () => {
+    server.failure = new HttpErrorResponse({ status: 0 });
+    server.format = 'tiff';
+    await open();
+    expect(root.querySelector('[role=alert]')?.textContent).toContain('does not answer');
+    server.failure = null;
+    await vi.waitFor(() => expect(names()).toEqual(['a.cr3', 'b.cr3', 'c.cr3']), { timeout: 5000 });
+    expect(root.querySelector('[role=alert]')?.textContent?.trim()).toBe('');
+    await press('Merge: a.cr3');
+    expect(server.asked('merge')).toEqual([{ ids: ['a'], format: 'tiff' }]);
+  }, 8000);
+
+  it('asks Facet for its sets again, and keeps the chosen format', async () => {
+    await open();
+    root.querySelector<HTMLElement>('.mat-mdc-select-trigger')?.click();
+    await page.whenStable();
+    [...document.querySelectorAll<HTMLElement>('mat-option')].find((one) => one.textContent?.includes('TIFF'))?.click();
+    await page.whenStable();
+    server.sets = [makeSet('n')];
+    await press('Ask Facet for its sets again');
+    expect(server.asked('refresh')).toEqual([{}]);
+    expect(names()).toEqual(['n.cr3']);
+    await press('Merge: n.cr3');
+    expect(server.asked('merge')).toEqual([{ ids: ['n'], format: 'tiff' }]);
+  });
+
+  it('shows the merged photo, else the preview, else one frame', async () => {
+    server.state.previews = { a: '', b: '', c: 'Too few points' };
+    server.state.frames = ['a', 'c'];
+    await open();
+    expect(picture(0)).toBe('/pictures/preview/a.jpg?3');
+    expect(picture(1)).toBe('/pictures/result/b.jpg?%2Fmerged%2Fb_pano.jpg');
+    expect(picture(2)).toBe('/pictures/frame/c.jpg');
+    expect(cards()[2]?.textContent).toContain('No preview: Too few points');
+    cards()[1]?.querySelector('img')?.dispatchEvent(new Event('error')); // the copy was cleaned up
+    await page.whenStable();
+    expect(picture(1)).toBe('/pictures/preview/b.jpg?9');
+  });
+
+  it('filters by kind and by name', async () => {
+    await open();
+    await press('Panoramas');
+    expect(names()).toEqual(['b.cr3']);
+    expect(button('Panoramas')?.getAttribute('aria-pressed')).toBe('true');
+    await press('All');
+    await type('2024');
+    expect(names()).toEqual(['c.cr3']);
+    await type('nothing like it');
+    expect(root.querySelector('main [role=status]')?.textContent).toContain('No set matches.');
+  });
+
+  it('hides merged sets, but not one that is merged meanwhile', async () => {
+    await open();
+    root.querySelector<HTMLInputElement>('input[type=checkbox]')?.click();
+    await page.whenStable();
+    expect(names()).toEqual(['a.cr3', 'c.cr3']);
+    server.onPost = () => {
+      server.sets = [makeSet('a', { merged: '/merged/a_hdr.jpg' }), ...server.sets.slice(1)];
+      server.state.jobs = [makeJob('a', { state: 'done', result: '/merged/a_hdr.jpg' })];
+    };
+    await press('Merge: a.cr3');
+    expect(names()).toEqual(['a.cr3', 'c.cr3']);
+    expect(cards()[0]?.querySelector('[aria-label="Copy the path of a_hdr.jpg"]')).toBeTruthy();
+    await type('cr3');
+    expect(names()).toEqual(['c.cr3']);
+  });
+
+  it('merges and stops at the same place, and keeps the focus there', async () => {
+    await open();
+    server.onPost = (what, ids) => {
+      server.state.jobs = ids.map((id) => makeJob(id, what === 'merge' ? {} : { state: 'stopped' }));
+    };
+    await press('Merge: a.cr3');
+    expect(server.asked('merge')).toEqual([{ ids: ['a'], format: 'jpeg' }]);
+    expect(cards()[0]?.textContent).toContain('Developing 1 of 3, 4 s');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Stop the merge of a.cr3');
+    await press('Stop the merge of a.cr3');
+    expect(server.asked('stop')).toEqual([{ ids: ['a'] }]);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Merge: a.cr3');
+  });
+
+  it('lists the merge that runs first, then those that wait, then those that ended', async () => {
+    server.state.jobs = [makeJob('b', { state: 'done', result: '/merged/b_pano.jpg', seconds: 80 }),
+      makeJob('x', { state: 'failed', error: 'A frame is missing' }), makeJob('a'), makeJob('c', { state: 'waiting' })];
+    await open();
+    const panel = root.querySelector('app-jobs-panel');
+    expect(panel?.querySelector('button')?.textContent).toContain('Merging, 25 %, 1 waiting, 1 failed');
+    const rows = [...(panel?.querySelectorAll('li') ?? [])].map((row) => row.textContent);
+    expect(rows.map((row) => row?.match(/\w\.cr3/)?.[0])).toEqual(['a.cr3', 'c.cr3', 'x.cr3', 'b.cr3']);
+    expect(rows[1]).toContain('Waiting for its turn');
+    expect(rows[2]).toContain('A frame is missing');
+    expect(rows[3]).toContain('Merged in 1 min 20 s');
+    await press('Clear finished merges from the list');
+    expect(server.asked('forget')).toEqual([{ ids: ['x', 'b'] }]);
+  });
+
+  it('says when a merge ends, and what went wrong after it was saved', async () => {
+    const warning = 'The merge could not be noted';
+    server.state.jobs = [makeJob('a')];
+    await open();
+    server.state.jobs = [makeJob('a', { state: 'done', result: '/merged/a_hdr.jpg', error: warning })];
+    await vi.waitFor(() => expect(root.querySelector('app-jobs-panel li')?.textContent).toContain(`Merged in 4 s. ${warning}`),
+      { timeout: 3000 });
+    expect(cards()[0]?.textContent).toContain(warning);
+    await vi.waitFor(() => expect(document.querySelector('.cdk-live-announcer-element')?.textContent)
+      .toBe(`a.cr3: Merged in 4 s. ${warning}`));
+  });
+
+  it('opens the merged photo from the list, and closes it with the button', async () => {
+    server.state.jobs = [makeJob('b', { state: 'done', result: '/merged/b_pano-2.jpg' })];
+    await open();
+    await press('View b.cr3');
+    const shown = [...document.querySelectorAll('app-viewer img')].map((image) => image.getAttribute('src'));
+    expect(shown).toEqual(['/pictures/result/b.jpg?%2Fmerged%2Fb_pano-2.jpg', '/pictures/large/b.jpg?%2Fmerged%2Fb_pano-2.jpg']);
+    await press('Close');
+    await vi.waitFor(() => expect(document.querySelector('app-viewer')).toBeNull());
+  });
+
+  it('copies the full path of a merged photo, from its card and from the list', async () => {
+    const path = '\\\\nas\\merged\\a_hdr.jpg';
+    const copy = vi.spyOn(TestBed.inject(Clipboard), 'copy').mockReturnValueOnce(true).mockReturnValueOnce(false);
+    server.sets = [makeSet('a', { merged: path })];
+    server.state.jobs = [makeJob('a', { state: 'done', result: path })];
+    await open();
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>('[aria-label="Copy the path of a_hdr.jpg"]')];
+    expect(buttons.map((button) => !!button.closest('app-jobs-panel'))).toEqual([false, true]);
+    for (const button of buttons) button.click();
+    await page.whenStable();
+    expect(copy.mock.calls).toEqual([[path], [path]]);
+    expect(buttons.map((button) => button.textContent?.trim())).toEqual(['check', 'content_copy']);
+    await vi.waitFor(() => expect(document.querySelector('.cdk-live-announcer-element')?.textContent).toBe('Could not copy'));
+  });
+
+  it('asks for the pictures of the sets on screen that have none', async () => {
+    server.state.previews = { c: '' };
+    await open();
+    expect(server.asked('pictures')).toEqual([]);
+    FakeIntersectionObserver.show(cards(), true);
+    await page.whenStable();
+    FakeIntersectionObserver.show(cards().slice(0, 1), false);
+    await page.whenStable();
+    expect(server.asked('pictures')).toEqual([{ ids: ['a', 'b'] }, { ids: ['b'] }]);
+  });
+
+  it('asks for one list of pictures at a time, the newest last', async () => {
+    await open();
+    const held = server.held = new Subject<HttpResponse<unknown>>();
+    for (const count of [1, 2, 3]) {
+      FakeIntersectionObserver.show(cards().slice(0, count), true);
+      TestBed.tick(); // the page is not stable while an answer is missing
+    }
+    expect(server.asked('pictures')).toEqual([{ ids: ['a'] }]);
+    server.held = null;
+    held.next(new HttpResponse({ status: 204 }));
+    held.complete();
+    await vi.waitFor(() => expect(server.asked('pictures')).toEqual([{ ids: ['a'] }, { ids: ['a', 'b', 'c'] }]));
+  });
+
+  it('gives pictures that failed another chance when the sets are asked for again', async () => {
+    server.state.previews = { a: 'Too few points' };
+    await open();
+    FakeIntersectionObserver.show(cards().slice(0, 1), true);
+    await page.whenStable();
+    await press('Ask Facet for its sets again');
+    expect(server.asked('pictures')).toEqual([{ ids: ['a'] }, { ids: ['a'] }]);
+  });
+
+  it('shows the result when a merge ends', async () => {
+    server.state.jobs = [makeJob('a')];
+    await open();
+    server.sets = [makeSet('a', { merged: '/merged/a_hdr.jpg' })];
+    server.state.jobs = [makeJob('a', { state: 'done', result: '/merged/a_hdr.jpg' })];
+    await vi.waitFor(() => expect(picture()).toBe('/pictures/result/a.jpg?%2Fmerged%2Fa_hdr.jpg'), { timeout: 3000 });
+  });
+
+  it.each([
+    [0, null, 'facet-merge does not answer. Is it still running?'],
+    [403, null, 'facet-merge was started again. Open the address it printed.'],
+    [502, { detail: 'Facet does not answer' }, 'Facet does not answer'],
+    [422, { detail: [{ msg: 'x' }] }, 'facet-merge refused the request.'],
+  ])('says what went wrong: %s', async (status, error, message) => {
+    await open();
+    server.failure = new HttpErrorResponse({ status, error });
+    await press('Merge: a.cr3');
+    expect(root.querySelector('[role=alert]')?.textContent?.trim()).toBe(message);
+    server.failure = null;
+    await press('Merge: a.cr3');
+    expect(root.querySelector('[role=alert]')?.textContent?.trim()).toBe('');
+  });
+
+  it('shows the newest problem, and only while it lasts', async () => {
+    const message = () => root.querySelector('[role=alert]')?.textContent?.trim();
+    await open();
+    server.failure = new HttpErrorResponse({ status: 0 });
+    await press('Merge: a.cr3');
+    expect(message()).toContain('does not answer');
+    server.failure = new HttpErrorResponse({ status: 403 });
+    await vi.waitFor(() => expect(message()).toContain('was started again'), { timeout: 5000 });
+    server.failure = null;
+    await vi.waitFor(() => expect(message()).toBe(''), { timeout: 5000 });
+  }, 12000);
+
+  it('tells how Facet finds sets when it has none', async () => {
+    server.sets = [];
+    await open();
+    expect(root.querySelector('main')?.textContent).toContain('facet.py --detect-brackets');
+  });
+});

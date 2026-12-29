@@ -1,0 +1,19 @@
+# Local mirror of the CI lint guards, so failures surface before push.
+#
+#   uv tool install pre-commit
+#   pre-commit install                          # ruff before each commit
+#   pre-commit install --hook-type commit-msg   # the check of the commit message
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.5
+    hooks:
+      - id: ruff
+
+  - repo: local
+    hooks:
+      - id: forbid-ai-attribution
+        name: Forbid Claude session links / AI attribution trailers
+        # Mirrors the CI guard in commit-hygiene.yml.
+        entry: .githooks/commit-msg
+        language: script
+        stages: [commit-msg]

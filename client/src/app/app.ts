@@ -1,0 +1,71 @@
+import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal, signal, untracked } from '@angular/core';
+import { FormsModule } from '@angular/forms';
+import { MatCheckbox } from '@angular/material/checkbox';
+import { MatFormField, MatPrefix } from '@angular/material/form-field';
+import { MatIcon } from '@angular/material/icon';
+import { MatInput } from '@angular/material/input';
+import { MatOption, MatSelect } from '@angular/material/select';
+import { MergeStore, SetRow } from './core/merge-store';
+import { JobsPanel } from './jobs/jobs-panel';
+import { SetCard } from './sets/set-card';
+import { IconButton } from './shared/icon-button';
+
+interface Folder {
+  readonly name: string;
+  readonly sets: SetRow[];
+}
+
+const KINDS = [
+  { kind: '', name: 'All', icon: 'apps' }, // the others look as they do in Facet
+  { kind: 'panorama', name: 'Panoramas', icon: 'panorama_photosphere' },
+  { kind: 'hdr_panorama', name: 'HDR panoramas', icon: 'vrpano' },
+  { kind: 'bracket', name: 'Brackets', icon: 'hdr_on' },
+];
+
+@Component({
+  selector: 'app-root',
+  imports: [FormsModule, IconButton, JobsPanel, MatCheckbox, MatFormField, MatIcon, MatInput, MatOption, MatPrefix, MatSelect,
+    SetCard],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './app.html',
+})
+export class App {
+  protected readonly store = inject(MergeStore);
+  protected readonly kinds = KINDS;
+  protected readonly kind = signal('');
+  protected readonly search = signal('');
+  protected readonly hideMerged = signal(false);
+  protected readonly refreshing = signal(false);
+
+  /** A set that is merged now stays, with its result, until the filters change. */
+  private readonly hidden = linkedSignal<boolean, ReadonlySet<string>>({
+    source: () => (this.kind(), this.search(), this.store.loaded(), this.hideMerged()),
+    computation: (hide) => new Set(hide ? untracked(() => this.merged()) : []),
+  });
+  protected readonly folders = computed<Folder[]>(() => {
+    const text = this.search().trim().toLowerCase();
+    const folders = new Map<string, SetRow[]>();
+    for (const set of this.store.sets()) {
+      if (this.kind() && set.kind !== this.kind()) continue;
+      if (this.hidden().has(set.id) || !`${set.folder}/${set.name}`.toLowerCase().includes(text)) continue;
+      const sets = folders.get(set.folder);
+      if (sets) sets.push(set);
+      else folders.set(set.folder, [set]);
+    }
+    return [...folders].map(([name, sets]) => ({ name, sets }));
+  });
+
+  constructor() {
+    void this.store.keepAsking();
+  }
+
+  protected async refresh(): Promise<void> {
+    this.refreshing.set(true);
+    await this.store.refresh();
+    this.refreshing.set(false);
+  }
+
+  private merged(): string[] {
+    return this.store.sets().filter((set) => set.merged).map((set) => set.id);
+  }
+}

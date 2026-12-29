@@ -1,0 +1,55 @@
+[project]
+name = "facet-merge"
+version = "0.1.0"
+description = "Merges the exposure brackets and panoramas that Facet found into new photos"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Nicolas Coevoet" }]
+dependencies = [
+    "fastapi>=0.120",
+    "numpy>=2.0",
+    "opencv-python-headless>=4.10",
+    "pillow>=11.0",
+    "rawpy>=0.24",
+    "uvicorn>=0.38",
+]
+
+[project.scripts]
+facet-merge = "facet_merge.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ncoevoet/facet-merge"
+
+[dependency-groups]
+# ruff and mypy are pinned as in Facet: their findings move between releases.
+dev = ["mypy==2.4.1", "pytest>=8.3", "pytest-cov>=6.0", "pytest-timeout>=2.3", "ruff==0.16.5"]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/facet_merge"]
+artifacts = ["src/facet_merge/web"] # the built page, which git ignores
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/facet_merge/web"]
+exclude = ["/client"]
+
+[tool.ruff.lint]
+# The rules of Facet.
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.mypy]
+files = ["src/facet_merge"]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = false
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+timeout = 600 # seconds for one test, so that one that hangs says where
