@@ -3,5 +3,6 @@
   "name": "facet-merge",
   "version": "1.0.0",
   "facet_api": 1,
-  "permissions": ["photos.read", "made_from.write"]
+  "permissions": ["photos.read", "made_from.write"],
+  "page": "http://localhost:5070/"
 }

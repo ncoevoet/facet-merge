@@ -2,7 +2,7 @@ import { HttpErrorResponse, HttpRequest, HttpResponse, provideHttpClient, withIn
   from '@angular/common/http';
 import { Clipboard } from '@angular/cdk/clipboard';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, Subject, throwError } from 'rxjs';
+import { of, Subject, switchMap, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { signRequest } from './app.config';
@@ -26,6 +26,9 @@ class FakeServer {
   format = 'jpeg';
   held: Subject<HttpResponse<unknown>> | null = null; // when set, a POST is answered only when the test says so
   onPost: (what: string, ids: string[]) => void = () => undefined;
+  setOf: Record<string, string> = {}; // the set of each photo that is in one
+  onFind: () => void = () => undefined;
+  readonly late: Record<string, Subject<void>> = {}; // what is asked for next is answered only when the test says so
 
   readonly answer = (request: HttpRequest<unknown>) => {
     this.signed &&= request.headers.get('X-Facet-Merge') === '1';
@@ -36,14 +39,20 @@ class FakeServer {
       this.onPost(what, (request.body as { ids?: string[] }).ids ?? []);
       return this.held ?? of(new HttpResponse({ status: 204 }));
     }
-    const language = document.cookie.match(/facet_lang=(\w+)/)?.[1] ?? 'en';
+    const language = request.params.get('lang') ?? document.cookie.match(/facet_lang=(\w+)/)?.[1] ?? 'en';
+    if (what === 'set') this.onFind();
     const body = {
       sets: { sets: this.sets, format: this.format, save_to: '/merged' },
       i18n: { language, languages: [{ code: 'en', name: 'English' }, { code: 'fr', name: 'Français' }],
         texts: language === 'fr' ? french : english },
       state: { language, ...this.state },
+      set: { id: this.setOf[request.params.get('path') ?? ''] ?? '' },
     }[what];
-    return of(new HttpResponse({ body: structuredClone(body) }));
+    const answer = of(new HttpResponse({ body: structuredClone(body) }));
+    const late = this.late[what];
+    if (!late) return answer;
+    delete this.late[what];
+    return late.pipe(switchMap(() => answer));
   };
 
   asked(what: string): unknown[] {
@@ -78,6 +87,7 @@ describe('App', () => {
   const names = () => cards().map((card) => card.getAttribute('aria-label'));
   const button = (label: string, within: ParentNode = document) =>
     within.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const said = () => [...root.querySelectorAll('main [role=status]')].map((one) => one.textContent?.trim()).join('');
   const picture = (index = 0) => cards()[index]?.querySelector('img')?.getAttribute('src') ?? '';
 
   async function press(label: string): Promise<void> {
@@ -110,6 +120,7 @@ describe('App', () => {
 
   afterEach(() => {
     root.remove();
+    history.replaceState(null, '', '/');
     document.cookie = 'facet_lang=;max-age=0;path=/';
     vi.unstubAllGlobals();
   });
@@ -177,7 +188,7 @@ describe('App', () => {
     await type('2024');
     expect(names()).toEqual(['c.cr3']);
     await type('nothing like it');
-    expect(root.querySelector('main [role=status]')?.textContent).toContain('No set matches.');
+    expect(said()).toBe('No set matches.');
   });
 
   it('hides merged sets, but not one that is merged meanwhile', async () => {
@@ -354,6 +365,119 @@ describe('App', () => {
     expect(button('Changer de langue')).toBeTruthy();
     expect(cards()[0]?.textContent).toContain('Fusionner');
   });
+
+  /** What Facet's "Open in…" does. */
+  const fromFacet = (path: string, lang = 'en') =>
+    history.replaceState(null, '', `/?path=${encodeURIComponent(path)}&lang=${lang}`);
+  const showAll = () => [...root.querySelectorAll('main button')].find((one) => one.textContent?.trim() === 'Show all sets');
+
+  it('shows only the set of the photo that Facet opened it with, and merges nothing by itself', async () => {
+    const photo = '\\\\Nas\\Photos\\a & b#1.cr3';
+    server.setOf[photo] = 'c';
+    fromFacet(photo);
+    await open();
+    expect(names()).toEqual(['c.cr3']);
+    expect(said()).toBe('Only the set of a & b#1.cr3 is shown.');
+    expect(server.posts).toEqual([]);
+    (showAll() as HTMLElement).click();
+    await page.whenStable();
+    expect(names()).toEqual(['a.cr3', 'b.cr3', 'c.cr3']);
+    expect([said(), showAll()]).toEqual(['', undefined]);
+    expect(location.search).toBe('?lang=en'); // loading the page again shows all sets too
+    expect(document.activeElement).toBe(root.querySelector('main'));
+  });
+
+  it('shows the set of the photo also when Facet found it since', async () => {
+    server.setOf['/new/n.cr3'] = 'n';
+    server.onFind = () => server.sets.push(makeSet('n'));
+    fromFacet('/new/n.cr3');
+    await open();
+    expect(names()).toEqual(['n.cr3']);
+  });
+
+  it('shows all sets on request while the set of the photo is looked for', async () => {
+    const answered = server.late['set'] = new Subject<void>();
+    server.setOf['/2025/08/a.cr3'] = 'a';
+    fromFacet('/2025/08/a.cr3');
+    void open();
+    await vi.waitFor(() => expect(showAll()).toBeTruthy());
+    expect([names(), said()]).toEqual([[], '']);
+    (showAll() as HTMLElement).click();
+    answered.next();
+    answered.complete();
+    await page.whenStable();
+    expect(names()).toEqual(['a.cr3', 'b.cr3', 'c.cr3']);
+    expect(said()).toBe('');
+  });
+
+  it('looks for the set again after asking Facet again', async () => {
+    fromFacet('/new/n.cr3');
+    await open();
+    server.sets.push(makeSet('n'));
+    server.setOf['/new/n.cr3'] = 'n';
+    await press('Ask Facet for its sets again');
+    expect(names()).toEqual(['n.cr3']);
+    expect(said()).toBe('Only the set of n.cr3 is shown.');
+    server.sets.pop();
+    server.setOf = {};
+    await press('Ask Facet for its sets again');
+    expect(said()).toBe('Facet found no set that n.cr3 belongs to.');
+  });
+
+  it('keeps the newer list of sets when an older one arrives after it', async () => {
+    const answered = server.late['sets'] = new Subject<void>();
+    server.setOf['/new/n.cr3'] = 'n';
+    fromFacet('/new/n.cr3');
+    const found = server.late['set'] = new Subject<void>();
+    void open();
+    await vi.waitFor(() => expect(server.late['sets']).toBeUndefined()); // the first list is on its way, without the set
+    server.sets.push(makeSet('n'));
+    found.next();
+    found.complete();
+    await vi.waitFor(() => expect(names()).toEqual(['n.cr3']));
+    answered.next();
+    answered.complete();
+    await page.whenStable();
+    expect(names()).toEqual(['n.cr3']);
+  });
+
+  it('says that the photo is in no set', async () => {
+    fromFacet('/2024/x.jpg');
+    await open();
+    expect(names()).toEqual([]);
+    expect(said()).toBe('Facet found no set that x.jpg belongs to.');
+    (showAll() as HTMLElement).click();
+    await page.whenStable();
+    expect(names()).toEqual(['a.cr3', 'b.cr3', 'c.cr3']);
+  });
+
+  it('shows all sets when the set of the photo could not be found out', async () => {
+    fromFacet('/2025/08/a.cr3');
+    server.onFind = () => { throw new HttpErrorResponse({ status: 502, error: { detail: 'Facet does not answer' } }); };
+    await open();
+    expect(names()).toEqual(['a.cr3', 'b.cr3', 'c.cr3']);
+    expect(root.querySelector('[role=alert]')?.textContent?.trim()).toBe('Facet does not answer');
+  });
+
+  it('speaks the language Facet opened it in, and does not tell Facet to change', async () => {
+    fromFacet('/x.jpg', 'fr');
+    await open();
+    expect(button('Changer de langue')).toBeTruthy();
+    expect(document.cookie).not.toContain('facet_lang');
+    await press('Changer de langue');
+    document.querySelector<HTMLElement>('[role=menuitemradio][lang=en]')?.click();
+    await page.whenStable();
+    expect(button('Switch language')).toBeTruthy();
+    expect(document.cookie).toContain('facet_lang=en');
+    expect(location.search).toBe('?path=%2Fx.jpg');
+  });
+
+  it('follows a language chosen in Facet after Facet opened it', async () => {
+    fromFacet('/x.jpg', 'en');
+    await open();
+    document.cookie = 'facet_lang=fr;path=/'; // as Facet does
+    await vi.waitFor(() => expect(button('Changer de langue')).toBeTruthy(), { timeout: 5000 });
+  }, 8000);
 
   it('says what is on screen already in the new language, without waiting', async () => {
     server.state.previews = { a: 'The small pictures could not be joined' };

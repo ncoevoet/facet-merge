@@ -35,19 +35,13 @@ For an update, do the same with the newer file. To run it from the source instea
 
 ## Connect it to Facet
 
-1. Copy [`addon.json`](addon.json) to `addons/facet-merge/addon.json` in the folder of Facet's database.
+1. Copy [`addon.json`](addon.json) to `addons/facet-merge/addon.json` in the folder of Facet's database. Do this again
+   after an update of facet-merge.
 2. Switch add-ons on in Facet's `scoring_config.json`: `"addons": {"enabled": true}`, then restart Facet.
-3. Mint a token for this add-on. Its level is `edition` because the add-on tells Facet what a merged photo was made
-   from. That and reading is all it can do in Facet, whatever the level of the token:
-
-   ```bash
-   curl -X POST http://localhost:5000/api/mcp/tokens \
-     -H "Authorization: Bearer <your session token>" -H "Content-Type: application/json" \
-     -d '{"name": "facet-merge", "level": "edition", "addon_id": "facet-merge"}'
-   ```
-
-   Facet's [add-ons guide](https://github.com/ncoevoet/facet/blob/master/docs/ADDONS.md) explains where the session
-   token comes from.
+3. Open **Add-ons** in the user menu of Facet 1.38.0 or later and press **Create token** at facet-merge. Facet asks you to
+   unlock editing first, because the add-on tells it what a merged photo was made from. That and reading is all the token
+   allows. For Facet 1.37.0, its
+   [add-ons guide](https://github.com/ncoevoet/facet/blob/master/docs/ADDONS.md#install-an-add-on) has the commands.
 4. Store the token, then look whether everything is in order:
 
    ```bash
@@ -70,15 +64,20 @@ This opens a page that only this computer can reach. Each set shows one frame un
 as you scroll. **Merge** makes the full-size photo. You can queue several sets; they are merged one at a time, and the
 list in the corner shows how far they are. Removing a merge from that list keeps its photo.
 
+From Facet 1.38.0 on, **Open in…** on a photo opens this page with the set of that photo alone, while `facet-merge serve`
+runs. It works with every frame and with the merged photo; with `save_to`, only with the newest one of a set. **Show all
+sets** brings the others back. When you start the page with another `--port`, write that port into `"page"` in the
+`addon.json` you copied. If Facet runs on another computer, open Facet on the one that runs facet-merge.
+
 Click a picture to see it large. The mouse wheel or two fingers zoom, dragging moves the picture, and a double-click
 switches between the whole picture and its real pixels. Keys: `+`, `-`, `0` (whole picture), `1` (real pixels), arrows,
 `Esc`.
 
-The page speaks the nine languages of Facet. It uses the one chosen in Facet, also when that changes while the page is
-open. For this, Facet must run on this computer, and `facet_url` must have the host name you open Facet with:
-`localhost` and `127.0.0.1` are two different ones to a browser. Otherwise the page uses the language of the browser. The
-language button at the top right changes it, and Facet's page follows when it is loaded again, if both have the same host
-name. Commands and the messages of other programs stay in English.
+The page speaks the nine languages of Facet. Opened from Facet, it uses the language chosen there. It also does when you
+open it yourself, and follows a change in Facet while it is open, if Facet runs on this computer and `facet_url` has the
+host name you open Facet with: `localhost` and `127.0.0.1` are two different ones to a browser. Otherwise the page uses
+the language of the browser. The language button at the top right changes it, and Facet's page follows when it is loaded
+again, if both have the same host name. Commands and the messages of other programs stay in English.
 
 Merged photos go beside the photos they were made from, or into the folder set as `save_to` (the page says which). A
 button on each merged set copies the path of its photo.

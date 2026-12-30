@@ -252,6 +252,34 @@ class Work:
         return [{"id": one.id, "kind": one.kind, "folder": split(one.lead)[0], "name": split(one.lead)[1],
                  "frames": one.frame_count, "merged": merged.get(one.id, "")} for one in found]
 
+    def set_with(self, photo: str) -> str:
+        """The id of the set that holds this photo or was merged into it, "" when there is none."""
+        if known := self._known_set_with(photo, set()):
+            return known
+        try:
+            frames = {frame.path for frame in self._facet.frames(photo, self._closing)}
+        except FacetError as error:
+            if error.code != "not_found":
+                raise
+            frames = set()
+        if known := self._known_set_with(photo, frames):
+            return known
+        self.refresh()  # it was detected or merged since
+        return self._known_set_with(photo, frames)
+
+    def _known_set_with(self, photo: str, frames: set[str]) -> str:
+        with self._change:
+            sets = self.sets.copy()
+        for one in sets.values():
+            if one.lead == photo or one.lead in frames or photo in one.made:
+                return one.id
+        with contextlib.suppress(Unreachable):
+            here = local_path(photo, self.settings.folders)
+            for set_id, merged in merged_photos(sets.values(), self._merges, self.settings).items():
+                if set_id in sets and Path(merged) == here:  # there are also notes of sets that Facet no longer has
+                    return set_id
+        return ""
+
     # Pictures of the sets
 
     def _preview_path(self, chosen: SetSummary) -> Path:
