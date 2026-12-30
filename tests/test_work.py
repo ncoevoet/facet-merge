@@ -118,8 +118,8 @@ def test_a_photo_that_was_saved_is_never_called_failed(new_work, monkeypatch, tm
     work = new_work()
     monkeypatch.setattr(work_module, "merge", lambda *_: tmp_path / "a_hdr.jpg")
     shutil.rmtree(cache_folder().parent / "merges")  # so that the merge cannot be noted
-    result, problem = merge_and_note(work._facet, work._merges, next(iter(work.sets.values())), Settings(),
-                                     lambda *_: None, work._closing, {})
+    result, problem = merge_and_note(work._facet, work._merges, next(iter(work.sets.values())),
+                                     Settings(folders={"/p": str(tmp_path)}), lambda *_: None, work._closing, {})
     assert result == tmp_path / "a_hdr.jpg"
     assert "could not note that" in problem
 

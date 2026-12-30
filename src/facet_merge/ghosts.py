@@ -43,7 +43,7 @@ def _large_areas(mask: np.ndarray) -> np.ndarray:
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     keep: np.ndarray = np.zeros(count, bool)
     keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= MIN_AREA
-    return keep[labels]
+    return keep[labels.astype(np.intp)]
 
 
 def _small(picture: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
