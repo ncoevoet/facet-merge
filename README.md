@@ -9,16 +9,13 @@ new photos. It is an add-on: Facet stays a gallery and only says which sets exis
 
 A local page shows a quick preview of each set. You choose what is merged at full size.
 
-> **Not released yet.** facet-merge works, but it needs a version of Facet that is not out yet. Until then, there is
-> nothing to download under Releases.
-
 **Your originals are only read.** Every program works on copies, and a merged photo never replaces a file.
 
 ## What you need
 
 | Program | For | Linux | Windows and macOS |
 |---|---|---|---|
-| [Facet](https://github.com/ncoevoet/facet) newer than 1.36.0, with add-ons switched on | your sets | its README | the same |
+| [Facet](https://github.com/ncoevoet/facet) 1.37.0 or later, with add-ons switched on | your sets | its README | the same |
 | [uv](https://docs.astral.sh/uv/), which also gets Python | facet-merge itself | the uv page | the uv page |
 | [Hugin](https://hugin.sourceforge.io/download/) | aligning, joining, merging | `hugin-tools`, `enblend`, `enfuse` | the Hugin download has all of them |
 | [ExifTool](https://exiftool.org/) | date, camera and place | `libimage-exiftool-perl` (Debian, Ubuntu) | the ExifTool page |

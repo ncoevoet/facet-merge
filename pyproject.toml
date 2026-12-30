@@ -1,6 +1,6 @@
 [project]
 name = "facet-merge"
-version = "0.1.0"
+version = "1.0.0"
 description = "Merges the exposure brackets and panoramas that Facet found into new photos"
 readme = "README.md"
 requires-python = ">=3.12"
