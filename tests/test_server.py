@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import pytest
 from conftest import TOKEN, wait_for
@@ -31,7 +31,7 @@ def server(fake_facet, tmp_path, monkeypatch):
     (web / "main.js").write_text("start()", encoding="utf-8")
     monkeypatch.setattr(server_module, "PAGE", web)
     fake_facet.sets = {"/p/<b>.jpg": ("bracket", [{"path": "/p/<b>.jpg"}, {"path": "/p/c.jpg"}])}
-    work = Work(Facet(fake_facet.url, TOKEN), Settings())
+    work = Work(Facet(fake_facet.url, TOKEN), Settings(facet_url="http://127.0.0.1:5000"))
     work.refresh()
     server = Server(work, 0)
     server.work = work
@@ -65,7 +65,8 @@ def test_the_printed_address_opens_the_page_and_drops_the_key(server):
     response, _ = ask(server, "GET", f"/?{url.query}", Cookie=None)
     assert (response.status, response.headers["Location"]) == (303, "/")
     cookie = response.headers["Set-Cookie"]
-    assert "HttpOnly" in cookie and "samesite=strict" in cookie.lower()
+    # A Facet on another computer may link to this page: a stricter cookie would stay away from that link.
+    assert "HttpOnly" in cookie and "samesite=lax" in cookie.lower()
     response, page = ask(server, "GET", "/", Cookie=cookie.partition(";")[0])
     assert response.status == 200
     nonce = re.search(rb'<app-root ngCspNonce="([\w-]{20,})">', page)[1].decode()
@@ -103,9 +104,28 @@ def test_nobody_else_can_listen_where_a_browser_looks_for_localhost(server):
     assert [one.getsockname()[0] for one in server._sockets] == hosts
     for host in hosts:
         connection = http.client.HTTPConnection(host, server.port, timeout=10)
-        connection.request("GET", "/", headers={"Host": f"localhost:{server.port}"})
+        connection.request("GET", "/api/state", headers={"Host": f"localhost:{server.port}"})
         assert connection.getresponse().status == 403  # facet-merge asks for its key
         connection.close()
+
+
+OPENED = "path=%5C%5CNas%5CPhotos%5Ca%20%26%20b%231.jpg&lang=fr"  # what Facet's "Open in…" adds to the address
+
+
+def test_a_link_to_the_other_name_of_this_computer_leads_to_the_page(server):
+    """The key is a cookie of one of them, and an add-on can only tell Facet one address."""
+    other = f"localhost:{server.port}"
+    response, _ = ask(server, "GET", f"/?{OPENED}", Host=other, Cookie=None)
+    assert (response.status, response.headers["Location"]) == (303, f"http://127.0.0.1:{server.port}/?{OPENED}")
+    assert "Set-Cookie" not in response.headers
+    assert ask(server, "GET", f"/?{OPENED}")[0].status == 200
+    assert ask(server, "GET", f"/?{OPENED}", Host=other)[0].status == 200  # the key was given to this name
+    assert ask(server, "GET", f"/?{OPENED}", Cookie=None)[0].status == 403  # and here there is no other to try
+
+
+@pytest.mark.parametrize("path", ["/?key=wrong", "/?code=wrong", "/api/state", "/api/set?path=%2Fp%2Fc.jpg", "/main.js"])
+def test_only_the_page_leads_to_the_other_name(server, path):
+    assert ask(server, "GET", path, Host=f"localhost:{server.port}", Cookie=None)[0].status == 403
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Only Linux shows other accounts how a program was started")
@@ -153,6 +173,61 @@ def test_the_sets_are_listed(server):
     assert response.status == 200
     row, = json.loads(data)["sets"]
     assert (row["name"], row["folder"], row["frames"], row["merged"]) == ("<b>.jpg", "/p", 2, "")
+
+
+def found(server, photo: str) -> str:
+    response, data = ask(server, "GET", f"/api/set?path={quote(photo, safe='')}")
+    assert response.status == 200, data
+    return json.loads(data)["id"]
+
+
+def test_the_set_of_a_photo_is_found_by_any_frame(server, fake_facet):
+    """Facet opens the page with the photo that is on its screen, which need not be the one that names the set."""
+    set_id = next(iter(server.work.sets))
+    assert [found(server, one) for one in ("/p/<b>.jpg", "/p/c.jpg")] == [set_id] * 2
+    fake_facet.alone = {"/p/alone.jpg"}
+    assert [found(server, one) for one in ("/p/alone.jpg", "/p/unknown.jpg")] == ["", ""]
+    assert ask(server, "GET", "/api/set")[0].status == 422
+
+
+def test_the_set_of_a_photo_is_found_when_facet_detected_it_meanwhile(server, fake_facet):
+    path = "\\\\Nas\\Photos\\n & 1+2#é.cr3"
+    fake_facet.sets[path] = ("panorama", [{"path": "/p/n0.cr3"}, {"path": path}])
+    new = found(server, "/p/n0.cr3")
+    assert server.work.sets[new].lead == path
+    assert found(server, path) == new
+
+
+def test_a_merged_photo_leads_to_its_set(server, fake_facet, tmp_path):
+    fake_facet.alone = {"/p/b_hdr.jpg", str(tmp_path / "c_hdr.jpg")}
+    fake_facet.made = {"/p/b_hdr.jpg": {"/p/<b>.jpg", "/p/c.jpg"}}  # merged on another computer
+    server.work.refresh()
+    set_id = next(iter(server.work.sets))
+    assert found(server, "/p/b_hdr.jpg") == set_id
+    fake_facet.made = {}
+    server.work.refresh()
+    assert found(server, "/p/b_hdr.jpg") == ""
+    merged = tmp_path / "c_hdr.jpg"
+    merged.write_bytes(b"merged here a moment ago")
+    chosen = server.work.sets[set_id]
+    server.work._merges.add(chosen, ["/p/<b>.jpg", "/p/c.jpg"], merged, False)
+    assert found(server, str(merged)) == set_id
+    fake_facet.sets.clear()
+    server.work.refresh()
+    assert found(server, str(merged)) == ""  # the note is still there, the set is not
+
+
+def test_a_photo_merged_since_the_sets_were_read_leads_to_its_set(server, fake_facet):
+    """By another computer, or here before the last merge of the same set."""
+    fake_facet.alone = {"/p/b_hdr.jpg"}
+    fake_facet.made = {"/p/b_hdr.jpg": {"/p/<b>.jpg", "/p/c.jpg"}}
+    assert found(server, "/p/b_hdr.jpg") == next(iter(server.work.sets))
+
+
+def test_a_facet_that_does_not_answer_is_not_a_photo_without_a_set(server, fake_facet):
+    fake_facet.before = lambda *_: 500
+    response, data = ask(server, "GET", "/api/set?path=%2Fp%2Fc.jpg")
+    assert (response.status, json.loads(data)["detail"]) == (502, "Facet answered with HTTP 500")
 
 
 @pytest.mark.parametrize("changes", [{POST_HEADER: None}, {"Cookie": None}, {"Host": "evil.example"}])
@@ -289,6 +364,16 @@ def test_the_page_gets_its_texts_in_the_language_chosen_in_facet(server):
     assert [one["code"] for one in given["languages"]] == ["en", "fr", "de", "it", "es", "pt", "zh", "ja", "ko"]
     given = json.loads(ask(server, "GET", "/api/i18n", Accept_Language="de-DE,de;q=0.9")[1])
     assert (given["language"], given["texts"]["card.merge"]) == ("de", "Zusammenfügen")
+
+
+def test_the_language_facet_opened_the_page_in_comes_first(server):
+    """Facet may run under another host name, where the browser does not send the cookie it wrote."""
+    german = in_the_language(server, "de")
+    for query, language in (("?lang=fr", "fr"), ("?lang=xx", "de"), ("?lang=", "de"), ("", "de")):
+        assert json.loads(ask(server, "GET", f"/api/i18n{query}", **german)[1])["language"] == language
+        assert json.loads(ask(server, "GET", f"/api/state{query}", **german)[1])["language"] == language
+    refused = ask(server, "GET", f"/?{OPENED}", Cookie=None)[1].decode()
+    assert refused == "Ouvrez l'adresse que facet-merge a affichée à son démarrage."
 
 
 def test_messages_follow_the_language_of_each_request(server, fake_facet, monkeypatch, tmp_path):

@@ -81,6 +81,7 @@ class FakeFacet:
     def __init__(self) -> None:
         self.sets: dict[str, tuple[str, list[dict]]] = {}
         self.made: dict[str, set[str]] = {}  # the photos made from others, and which
+        self.alone: set[str] = set()  # the photos in no set
         self.busy = False
         self.thumbnails: dict[str, bytes] = {}
         self.calls: list[tuple[str, dict]] = []
@@ -143,7 +144,8 @@ class FakeFacet:
             return self.text({"ok": True, "data": {"rows": rows, "total": len(self.sets), "has_more": more,
                                                    "next_cursor": rows[-1]["lead_path"] if more else None}})
         asked = arguments["sources"] if name == "link_made_from" else [arguments["path"]]
-        known = {row["path"]: rows for _, rows in self.sets.values() for row in rows}
+        known: dict[str, list[dict]] = {path: [] for path in self.alone}
+        known |= {row["path"]: rows for _, rows in self.sets.values() for row in rows}
         if not known.keys() >= set(asked):
             return self.text({"ok": False, "error": "not_found", "message": "No such set"})
         rows = known[asked[0]]

@@ -18,10 +18,11 @@ def texts_in(language: str) -> Mapping[str, str]:
     return json.loads(files("facet_merge").joinpath("translations", f"{language}.json").read_text(encoding="utf-8"))
 
 
-def language_of(cookie: str, accepted: str) -> str:
-    """The language chosen in Facet or on the page, else the first one of the browser, else English: as in Facet."""
-    for wanted in (cookie, accepted):
-        code = wanted.partition(",")[0].partition(";")[0].partition("-")[0].strip().lower()
+def language_of(*wanted: str) -> str:
+    """The first of these that is one of the ``LANGUAGES``, else English. Each is a code, or a list of the browser: as
+    in Facet, only its first one counts."""
+    for one in wanted:
+        code = one.partition(",")[0].partition(";")[0].partition("-")[0].strip().lower()
         if code in LANGUAGES:
             return code
     return DEFAULT

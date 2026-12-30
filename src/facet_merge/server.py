@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Path, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -27,6 +27,7 @@ from facet_merge.work import Work, explain
 PORT = 5070
 POST_HEADER = "X-Facet-Merge"  # a page of another site cannot send it
 MAX_BODY = 100_000
+FROM_FACET = {"path", "lang"}  # what "Open in…" adds to the address of the page
 PAGE = files("facet_merge").joinpath("web")  # built from client/
 _HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
 _POLICY = ("default-src 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; script-src 'self'; "
@@ -36,7 +37,9 @@ SetId = Annotated[str, Field(pattern=r"^[0-9a-f]{16}$")]
 
 
 def _language(request: Request) -> str:
-    return language_of(request.cookies.get(COOKIE, ""), request.headers.get("accept-language", ""))
+    """The language Facet opened the page in comes first: under another host name, its cookie does not get here."""
+    return language_of(request.query_params.get("lang", ""), request.cookies.get(COOKIE, ""),
+                       request.headers.get("accept-language", ""))
 
 
 AskedLanguage = Annotated[str, Depends(_language)]
@@ -55,6 +58,10 @@ class Sets(BaseModel):
     sets: list[SetRow]
     format: Format
     save_to: str = Field(description="Where merged photos go; beside the frames when empty")
+
+
+class Found(BaseModel):
+    id: str = Field(description="The set that holds a photo or was merged into it, or nothing")
 
 
 class JobRow(BaseModel):
@@ -102,6 +109,10 @@ def _add_api(app: FastAPI, work: Work) -> None:
         settings = work.settings
         return Sets(sets=[SetRow(**row) for row in work.rows()], format=settings.format, save_to=settings.save_to)
 
+    @app.get("/api/set")
+    def find_set(path: Annotated[str, Query(min_length=1, max_length=4096)]) -> Found:
+        return Found(id=work.set_with(path))
+
     @app.get("/api/state")
     def read_state(language: AskedLanguage) -> State:
         return State(**work.state(language))
@@ -142,8 +153,11 @@ def _add_api(app: FastAPI, work: Work) -> None:
         return FileResponse(path, media_type="image/jpeg")
 
 
-def create_app(work: Work, key: str, port: int, codes: set[str]) -> FastAPI:
-    """The page and its API. Each of the ``codes`` opens the page once, and ``key`` always does."""
+def create_app(work: Work, key: str, host: str, port: int, codes: set[str]) -> FastAPI:
+    """The page and its API. Each of the ``codes`` opens the page once, and ``key`` always does.
+
+    ``host`` is the name the user opens the page under: ``localhost`` or ``127.0.0.1``.
+    """
     app = FastAPI(title="facet-merge", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     cookie = f"facet_merge_key_{port}"  # a browser sends cookies to every port
 
@@ -157,9 +171,14 @@ def create_app(work: Work, key: str, port: int, codes: set[str]) -> FastAPI:
         if request.url.path == "/" and (_same(asked.get("key", ""), key)
                                         or _spend(asked.get("code", ""), codes, request, port)):
             answer = RedirectResponse("/", HTTPStatus.SEE_OTHER)
-            answer.set_cookie(cookie, key, httponly=True, samesite="strict")
+            # Not "strict": then a link from a Facet on another computer would come without the key.
+            answer.set_cookie(cookie, key, httponly=True, samesite="lax")
             return answer
         if not _same(request.cookies.get(cookie, ""), key):
+            if (request.url.path == "/" and request.headers["host"] != f"{host}:{port}"
+                    and asked.keys() <= FROM_FACET):
+                # Facet knows one address of this page, and the browser may have the key under the other name.
+                return RedirectResponse(f"http://{host}:{port}/?{request.url.query}", HTTPStatus.SEE_OTHER)
             return PlainTextResponse(in_language(Text("page.no_key"), _language(request)), HTTPStatus.FORBIDDEN)
         if request.method not in ("GET", "HEAD"):
             if request.headers.get(POST_HEADER) != "1":
@@ -237,7 +256,7 @@ class Server:
         # Under the host name of Facet, the browser also tells this page which language was chosen there.
         self._host = "localhost" if urlsplit(work.settings.facet_url).hostname == "localhost" else "127.0.0.1"
         # No access log: the first address holds the key.
-        self._server = uvicorn.Server(uvicorn.Config(create_app(work, self.key, self.port, self._codes),
+        self._server = uvicorn.Server(uvicorn.Config(create_app(work, self.key, self._host, self.port, self._codes),
                                                      access_log=False, log_level="warning", ws="none", lifespan="off",
                                                      server_header=False, proxy_headers=False,
                                                      timeout_graceful_shutdown=5))

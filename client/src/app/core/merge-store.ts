@@ -1,7 +1,9 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { dropFromAddress, inAddress } from './address';
 import type { components } from './api/schema';
+import { fileName } from './file-name.pipe';
 import { I18n, TextKey } from './i18n';
 
 export type SetRow = components['schemas']['SetRow'];
@@ -9,6 +11,7 @@ export type JobRow = components['schemas']['JobRow'];
 export type Format = components['schemas']['Sets']['format'];
 type Sets = components['schemas']['Sets'];
 type State = components['schemas']['State'];
+type Found = components['schemas']['Found'];
 
 const BUSY_MS = 1000;
 const IDLE_MS = 3000;
@@ -16,6 +19,13 @@ const NOTHING: State = { language: '', previews: {}, making: [], frames: [], job
 
 export function isActive(job: JobRow | undefined): boolean {
   return job?.state === 'waiting' || job?.state === 'running';
+}
+
+/** The photo that Facet opened this page with. */
+interface Opened {
+  readonly name: string;
+  /** "" when it is in no set, null until that is known. */
+  readonly set: string | null;
 }
 
 /** What went wrong: a text of the page, or what the server said. */
@@ -40,11 +50,15 @@ export class MergeStore {
   private readonly trouble = signal<Trouble>({});
   private next: ReturnType<typeof setTimeout> | undefined;
   private reads = 0;
+  private loads = 0;
+  private newestLoad = 0;
   private done = '';
 
   readonly sets = signal<readonly SetRow[]>([]);
   readonly loaded = signal(false);
   readonly saveTo = signal('');
+  /** While this is there, the page shows one set or none. */
+  readonly opened = signal<Opened | null>(null);
   readonly format = signal<Format>('jpeg');
   readonly problem = computed(() => {
     const { key, said = '' } = this.trouble();
@@ -69,10 +83,26 @@ export class MergeStore {
     this.askLater();
   }
 
+  /** Find the set of the photo in the address of this page. Without an answer, all sets are shown. */
+  async open(): Promise<void> {
+    const path = inAddress('path');
+    if (!path) return;
+    const name = fileName(path);
+    this.opened.set({ name, set: null });
+    await this.attempt(() => this.find(path));
+    if (this.opened()?.set === null) this.opened.set(null);
+  }
+
+  showAll(): void {
+    this.opened.set(null);
+    dropFromAddress('path');
+  }
+
   refresh(): Promise<void> {
     return this.attempt(async () => {
       await this.post('refresh', {});
       await this.load();
+      if (this.opened() && !this.setById().has(this.opened()?.set ?? '')) await this.find(inAddress('path'));
     });
   }
 
@@ -98,6 +128,12 @@ export class MergeStore {
   /** Have the pictures of these sets made next, instead of those asked for before. */
   async wantPictures(ids: string[]): Promise<void> {
     await this.post('pictures', { ids });
+  }
+
+  private async find(path: string): Promise<void> {
+    const { id } = await firstValueFrom(this.http.get<Found>('/api/set', { params: { path } }));
+    if (id && !this.setById().has(id)) await this.load(); // Facet found it since
+    this.opened.update((opened) => opened && { ...opened, set: id }); // unless all sets were asked for meanwhile
   }
 
   private change(what: string, body: object): Promise<void> {
@@ -130,7 +166,10 @@ export class MergeStore {
   }
 
   private async load(): Promise<void> {
+    const load = ++this.loads;
     const answer = await firstValueFrom(this.http.get<Sets>('/api/sets'));
+    if (load < this.newestLoad) return; // a newer answer is there
+    this.newestLoad = load;
     this.sets.set(answer.sets);
     this.saveTo.set(answer.save_to);
     if (!this.loaded()) this.format.set(answer.format); // later it is what the user chose

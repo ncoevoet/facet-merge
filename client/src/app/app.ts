@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { MatButton } from '@angular/material/button';
 import { MatCheckbox } from '@angular/material/checkbox';
 import { MatFormField, MatPrefix } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
@@ -26,7 +27,7 @@ const KINDS: { kind: string; name: TextKey; icon: string }[] = [
 
 @Component({
   selector: 'app-root',
-  imports: [FormsModule, IconButton, JobsPanel, LanguageMenu, MatCheckbox, MatFormField, MatIcon, MatInput, MatOption,
+  imports: [FormsModule, IconButton, JobsPanel, LanguageMenu, MatButton, MatCheckbox, MatFormField, MatIcon, MatInput, MatOption,
     MatPrefix, MatSelect, SetCard, TranslatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
@@ -46,8 +47,10 @@ export class App {
   });
   protected readonly folders = computed<Folder[]>(() => {
     const text = this.search().trim().toLowerCase();
+    const opened = this.store.opened();
     const folders = new Map<string, SetRow[]>();
     for (const set of this.store.sets()) {
+      if (opened && set.id !== opened.set) continue;
       if (this.kind() && set.kind !== this.kind()) continue;
       if (this.hidden().has(set.id) || !`${set.folder}/${set.name}`.toLowerCase().includes(text)) continue;
       const sets = folders.get(set.folder);
@@ -58,6 +61,7 @@ export class App {
   });
 
   constructor() {
+    void this.store.open();
     void this.store.keepAsking();
   }
 

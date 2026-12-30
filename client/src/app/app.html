@@ -37,7 +37,18 @@
   </div>
 </div>
 
-<main class="px-4 pb-24" [attr.aria-busy]="refreshing()">
+@let opened = store.opened();
+<main #main tabindex="-1" class="px-4 pb-24 outline-none" [attr.aria-busy]="refreshing() || opened?.set === null">
+  <div class="flex flex-wrap items-center gap-x-4">
+    <div role="status">
+      @if (opened && opened.set !== null) {
+        <p class="mt-4 wrap-anywhere">{{ (opened.set ? 'opened.only' : 'opened.none') | translate: { name: opened.name } }}</p>
+      }
+    </div>
+    @if (opened) {
+      <button matButton="outlined" type="button" class="mt-4" (click)="store.showAll(); main.focus()">{{ 'opened.all' | translate }}</button>
+    }
+  </div>
   @for (folder of folders(); track folder.name) {
     <h2 class="mt-5 mb-2 wrap-anywhere text-(--mat-sys-on-surface-variant)">{{ folder.name }}</h2>
     <div class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-4">
@@ -47,7 +58,7 @@
     </div>
   }
   <div role="status">
-    @if (!folders().length) {
+    @if (!folders().length && (!opened || opened.set)) {
       @if (store.sets().length) {
         <p class="mt-6">{{ 'sets.no_match' | translate }}</p>
       } @else if (store.loaded()) {
