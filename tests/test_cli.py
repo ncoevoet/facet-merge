@@ -16,7 +16,7 @@ def merged(monkeypatch, tmp_path):
     """Notes the sets that would be merged. The second one fails, the third one cannot be noted."""
     asked = []
 
-    def merge_and_note(facet, merges, chosen, chosen_settings, report, stop):
+    def merge_and_note(facet, merges, chosen, chosen_settings, report, stop, refused):
         asked.append((chosen.kind, chosen_settings.format))
         if len(asked) == 2:
             raise RuntimeError("a mistake of ours")
@@ -43,9 +43,39 @@ def test_nothing_is_merged_unless_asked(library, merged, capsys):
     (["--path-prefix", THEIRS.lower()], [BRACKET, PANORAMA]), (["--path-prefix", f"{THEIRS}\\other"], []),
     (["--path-prefix", THEIRS[:-1]], []),
 ])
-def test_sets_are_chosen_by_their_kind_folder_and_number(library, merged, options, kinds):
+def test_sets_are_chosen_by_their_kind_folder_and_number(library, merged, options, kinds, capsys):
     cli.main(["merge", "--apply", *options])
     assert [kind for kind, _ in merged] == kinds
+    assert ("Nothing to merge." in capsys.readouterr().out) == (not kinds)
+
+
+def test_it_waits_until_facet_has_time_for_the_last_photos(library, merged, monkeypatch, capsys):
+    answers = [False, False, True]
+    monkeypatch.setattr(cli, "tell_again", lambda *_: answers.pop(0))
+    monkeypatch.setattr(cli, "TELL_AGAIN_S", 0)
+    cli.main(["merge", "--apply", "--limit", "1"])
+    assert capsys.readouterr().out.count("Waiting for Facet") == 1
+    assert answers == []
+    monkeypatch.setattr(cli, "tell_again", lambda *_: False)
+    monkeypatch.setattr(cli, "WAIT_FOR_FACET_S", 0.05)
+    cli.main(["merge", "--apply", "--limit", "1"])
+    assert "still busy" in capsys.readouterr().out
+
+
+def test_photos_that_facet_does_not_link_are_counted_with_the_reason(library, merged, monkeypatch, capsys):
+    def refuse(_facet, _merges, _stop, refused):
+        refused.update({cli.Path("a"): "needs edition", cli.Path("b"): "needs edition"})
+        return True
+    monkeypatch.setattr(cli, "tell_again", refuse)
+    assert cli.main(["merge", "--apply", "--limit", "1"]) == 0
+    assert "does not link 2 of the merged photos: needs edition" in capsys.readouterr().err
+
+
+def test_check_says_when_facet_cannot_be_told(library, fake_facet, capsys):
+    fake_facet.before = lambda name, _: {"ok": False, "error": "forbidden_level", "message": "needs edition"} \
+        if name == "link_made_from" else None
+    assert cli.main(["check"]) == 1
+    assert "NO  Facet cannot be told about merged photos: needs edition" in capsys.readouterr().out
 
 
 def test_one_set_that_fails_does_not_stop_the_others(library, fake_facet, merged, capsys):

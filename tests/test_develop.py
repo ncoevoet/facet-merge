@@ -52,7 +52,7 @@ def test_only_copies_under_plain_names_are_used(tmp_path):
 
 
 def test_a_format_that_cannot_be_merged_is_named(tmp_path):
-    with pytest.raises(NotSupported, match=r"a\.heic: \.heic"):
+    with pytest.raises(NotSupported, match=r"a\.heic cannot be merged yet"):
         copy_frames([Path("a.heic")], tmp_path, lambda: None)
 
 

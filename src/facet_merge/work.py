@@ -3,27 +3,32 @@
 import contextlib
 import os
 import shutil
+import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from facet_merge.develop import NotSupported
 from facet_merge.facet import Facet, FacetError
-from facet_merge.merge import MergeError, merge
+from facet_merge.merge import MergeError, merge, stacks_of
 from facet_merge.pictures import PictureError
-from facet_merge.places import Unreachable, cache_folder, result_pictures, split
+from facet_merge.places import Unreachable, cache_folder, local_path, result_pictures, split
 from facet_merge.preview import NoPreview, make_preview
 from facet_merge.programs import ProgramError, Stopped
-from facet_merge.save import Merges, SaveError, write_whole
-from facet_merge.sets import KIND_NAMES, SetSummary
+from facet_merge.save import Merges, SaveError, Untold, is_deleted, write_whole
+from facet_merge.sets import SetSummary
 from facet_merge.settings import Format, Settings
+from facet_merge.texts import DEFAULT, Text, in_language
 
 # Everything that can go wrong with one set and has a message for the user.
-PROBLEMS = (FacetError, MergeError, NotSupported, PictureError, ProgramError, SaveError, Stopped, Unreachable, OSError)
+PROBLEMS = (FacetError, MergeError, NoPreview, NotSupported, PictureError, ProgramError, SaveError, Stopped, Unreachable,
+            OSError)
 PREVIEW_THREADS = 2
+TELL_AGAIN_S = 30  # Facet scans one new photo at a time
+CLOSE_S = 5  # enough to end the programs that run; a Facet that does not answer is not waited for
 KEEP_S = 30 * 24 * 3600  # how long the cache keeps what belongs to a set that Facet no longer has
 WAITING, RUNNING, DONE, FAILED, STOPPED = "waiting", "running", "done", "failed", "stopped"
 
@@ -44,23 +49,125 @@ class Job:
 
 def explain(error: Exception) -> str:
     """What to tell the user about an error."""
-    return str(error) if isinstance(error, PROBLEMS) else f"Something unexpected went wrong: {error!r}"
+    if not isinstance(error, PROBLEMS):
+        return Text("work.unexpected", reason=repr(error))
+    said = error.args[0] if error.args else ""
+    return said if isinstance(said, Text) else str(error)
+
+
+def _not_told(error: Exception | str) -> str:
+    reason = error if isinstance(error, str) else explain(error)
+    return Text("work.not_told", reason=reason)
 
 
 def merge_and_note(facet: Facet, merges: Merges, chosen: SetSummary, settings: Settings,
-                   report: Callable[[str, float], None], stop: threading.Event) -> tuple[Path, str]:
+                   report: Callable[[str, float], None], stop: threading.Event,
+                   refused: dict[Path, str]) -> tuple[Path, str]:
     """Merge one set and remember it. Returns the new photo, and what went wrong after it was saved, if anything.
 
+    A photo that Facet does not want to hear of now is added to ``refused``, as in ``tell_again``.
     The page and the command line both use this.
     """
-    report("Reading the set from Facet", 0)
+    report(Text("step.read"), 0)
     frames = facet.frames(chosen.lead, stop)
     result = merge(chosen, frames, settings, report, stop)
+    folder = split(chosen.lead)[0]
+    sources = [frame.path for stack in stacks_of(chosen.kind, frames) for frame in stack]
+    sources.sort(key=lambda path: split(path)[0] != folder)
+    # Facet can only be told about a photo that lies beside its frames.
+    beside = split(sources[0])[0] == folder and result.parent == local_path(chosen.lead, settings.folders).parent
+    refused.pop(result, None)  # said of another photo that had this name
+    not_noted = not_told = ""
     try:
-        merges.add(chosen, [frame.path for frame in frames], result)
+        merges.add(chosen, sources, result, beside)
     except SaveError as error:
-        return result, str(error)
-    return result, ""
+        not_noted = explain(error)
+    if beside:
+        try:
+            if not tell_facet(facet, merges, Untold(result, sources), stop):
+                not_told = Text("work.not_linked")
+        except Exception as error:
+            not_told = _not_told(error)
+            if not not_noted:
+                refused[result] = explain(error)
+    if not_noted and not_told:  # without the note, Facet is not told again
+        return result, Text("join.sentences", first=not_noted, second=not_told)
+    return result, not_noted
+
+
+def _still_there(facet: Facet, sources: list[str], stop: threading.Event) -> list[str]:
+    """The sources that Facet still has, when a frame was deleted or moved since the merge."""
+    there: set[str] = set()
+    for path in sources:
+        if path not in there:  # they are still one set, or were put in others
+            try:
+                there |= {path, *(frame.path for frame in facet.frames(path, stop))}
+            except FacetError as error:
+                if error.code != "not_found":
+                    raise
+    left = [path for path in sources if path in there]
+    return left if left and split(left[0])[0] == split(sources[0])[0] else []
+
+
+def tell_facet(facet: Facet, merges: Merges, one: Untold, stop: threading.Event) -> bool:
+    """Tell Facet what a merged photo was made from, so that it links and scans it. False when Facet is busy or away
+    and has to be told again."""
+    if is_deleted(one.photo):
+        return True  # there is nothing to tell, unless it lies on a drive that comes back: the note stays
+    try:
+        try:
+            told = facet.link(one.sources, one.photo.name, stop)
+        except FacetError as error:
+            left = _still_there(facet, one.sources, stop) if error.code == "not_found" else []
+            if left in ([], one.sources):
+                raise
+            told = facet.link(left, one.photo.name, stop)
+        if not told:
+            return False
+    except Stopped:
+        return False
+    except FacetError as error:
+        if error.passes:
+            return False
+        raise
+    merges.told(one.photo)
+    return True
+
+
+def tell_again(facet: Facet, merges: Merges, stop: threading.Event, refused: dict[Path, str]) -> bool:
+    """Tell Facet about the photos it had no time for or did not hear of, but not those it ``refused``: more are added
+    to these, with the reason. False when it has to be told again, or at ``stop``."""
+    all_told = True
+    for one in merges.untold():
+        if one.photo not in refused:
+            if stop.is_set():
+                return False
+            try:
+                all_told = tell_facet(facet, merges, one, stop) and all_told
+            except Exception as error:  # the others go on
+                refused[one.photo] = explain(error)
+    return all_told
+
+
+def _reason_in(note: Path) -> str:
+    """Why there is no preview, from the note about it. A note that is damaged says nothing: it is tried again."""
+    try:
+        return Text(note.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def merged_photos(sets: Iterable[SetSummary], merges: Merges, settings: Settings) -> dict[str, str]:
+    """The merged photo of each set that has one, also when it was merged on another computer."""
+    merged = merges.results()
+    for one in sets:
+        for made in one.made if one.id not in merged else ():
+            with contextlib.suppress(Unreachable):
+                photo = local_path(made, settings.folders)
+                if not is_deleted(photo):
+                    merged[one.id] = str(photo)
+                    break
+    return merged
 
 
 def _remove_old(known: set[str]) -> None:
@@ -90,6 +197,7 @@ class Work:
         self._merges = Merges()
         self._jobs: OrderedDict[str, Job] = OrderedDict()
         self._stops: dict[str, threading.Event] = {}
+        self._refused: dict[Path, str] = {}  # the merged photos Facet did not want to hear of, and why
         self._previews: dict[str, str] = {}  # why a preview failed, by set; "" for a good one
         self._wanted: list[str] = []
         self._making: set[str] = set()
@@ -98,7 +206,8 @@ class Work:
         self._change = threading.Condition()
         self._closing = threading.Event()
         self._folder = cache_folder() / "previews"
-        self._threads = [threading.Thread(target=one, daemon=True) for one in (self._merge_all, self._frame_all)]
+        self._threads = [threading.Thread(target=one, daemon=True)
+                         for one in (self._merge_all, self._frame_all, self._tell_all)]
         self._threads += [threading.Thread(target=self._preview_all, daemon=True) for _ in range(PREVIEW_THREADS)]
 
     def start(self) -> None:
@@ -112,21 +221,23 @@ class Work:
             for stop in self._stops.values():
                 stop.set()
             self._change.notify_all()
+        end = time.monotonic() + CLOSE_S
         for thread in self._threads:
-            thread.join(timeout=20)
+            thread.join(timeout=max(0, end - time.monotonic()))
 
     def refresh(self) -> None:
         """Ask Facet for its sets again, and see which pictures are there from before."""
         found = sorted(self._facet.sets(self._closing), key=lambda one: split(one.lead), reverse=True)
+        self._refused.clear()
         _remove_old({one.id for one in found})
         self._folder.mkdir(parents=True, exist_ok=True)
         there = {path.name for path in self._folder.iterdir()}
-        previews = {}
+        previews: dict[str, str] = {}
         for one in found:
             picture = self._preview_path(one)
-            reason = picture.with_suffix(".txt")
-            if reason.name in there:
-                previews[one.id] = reason.read_text(encoding="utf-8")
+            note = picture.with_suffix(".txt")
+            if note.name in there and (reason := _reason_in(note)):
+                previews[one.id] = reason
             elif picture.name in there:
                 previews[one.id] = ""
         with self._change:
@@ -135,12 +246,11 @@ class Work:
             self._frames = {one.id for one in found if self._frame_path(one.id).name in there}
 
     def rows(self) -> list[dict]:
-        merged = self._merges.results()
         with self._change:
             found = list(self.sets.values())
-        return [{"id": one.id, "kind": one.kind, "kind_name": KIND_NAMES.get(one.kind, one.kind),
-                 "folder": split(one.lead)[0], "name": split(one.lead)[1], "frames": one.frame_count,
-                 "merged": merged.get(one.id, "")} for one in found]
+        merged = merged_photos(found, self._merges, self.settings)
+        return [{"id": one.id, "kind": one.kind, "folder": split(one.lead)[0], "name": split(one.lead)[1],
+                 "frames": one.frame_count, "merged": merged.get(one.id, "")} for one in found]
 
     # Pictures of the sets
 
@@ -211,14 +321,24 @@ class Work:
         except Stopped:
             return None
         except NoPreview as error:
-            with contextlib.suppress(OSError):  # without the note it is tried again after the next start
-                write_whole(picture.with_suffix(".txt"), str(error))
-            return str(error)
+            why = explain(error)
+            if isinstance(why, Text):  # without the note it is tried again after the next start
+                with contextlib.suppress(OSError):
+                    write_whole(picture.with_suffix(".txt"), why.key)
+            return why
         except Exception as error:
             return explain(error)
         return ""
 
     # Merges
+
+    def _tell_all(self) -> None:
+        while not self._closing.wait(TELL_AGAIN_S):
+            before = set(self._refused)
+            tell_again(self._facet, self._merges, self._closing, self._refused)
+            for photo, reason in list(self._refused.items()):
+                if photo not in before:  # the page has no place for one that was merged before it started
+                    print(f"{photo}: {_not_told(reason)}", file=sys.stderr)
 
     def add_merge(self, set_id: str, file_format: Format) -> None:
         """Put a set in the queue, unless it is there already or gone."""
@@ -258,7 +378,7 @@ class Work:
                 job.started = time.monotonic()
                 job.state, stop = RUNNING, self._stops[job.id]
             state, result, error = self._merge(job, chosen, stop) if chosen else (
-                FAILED, "", "Facet no longer has this set")
+                FAILED, "", Text("work.set_gone"))
             with self._change:
                 job.seconds = round(time.monotonic() - job.started)
                 job.state, job.result, job.error = state, result, error
@@ -270,21 +390,26 @@ class Work:
 
         try:
             result, problem = merge_and_note(self._facet, self._merges, chosen,
-                                             replace(self.settings, format=job.format), report, stop)
+                                             replace(self.settings, format=job.format), report, stop, self._refused)
             return DONE, str(result), problem
         except Stopped:
             return STOPPED, "", ""
         except Exception as error:
             return FAILED, "", explain(error)
 
-    def state(self) -> dict:
+    def state(self, language: str = DEFAULT) -> dict:
         with self._change:
-            jobs = [asdict(job) for job in self._jobs.values()]
+            jobs = [dict(vars(job)) for job in self._jobs.values()]
             for job in jobs:
                 started = job.pop("started")
+                if job["state"] == DONE and not job["error"] and (reason := self._refused.get(Path(job["result"]))):
+                    job["error"] = _not_told(reason)
                 if job["state"] == RUNNING:
                     job["seconds"] = round(time.monotonic() - started)
                     if self._stops[job["id"]].is_set():
-                        job["step"] = "Stopping"
-            return {"previews": dict(self._previews), "making": sorted(self._making), "frames": sorted(self._frames),
-                    "jobs": jobs}
+                        job["step"] = Text("step.stop")
+                for what in ("step", "error"):
+                    job[what] = in_language(job[what], language)
+            previews = {set_id: in_language(why, language) for set_id, why in self._previews.items()}
+            return {"language": language, "previews": previews, "making": sorted(self._making),
+                    "frames": sorted(self._frames), "jobs": jobs}

@@ -92,6 +92,35 @@ def test_facets_own_message_is_passed_on(facet):
         facet.frames("/nothing.jpg")
 
 
+def test_a_photo_is_linked_and_a_busy_facet_is_asked_again(fake_facet, facet):
+    fake_facet.sets = {"/p/000.jpg": ("panorama", _rows("p", 2))}
+    fake_facet.busy = True
+    assert not facet.link(["/p/000.jpg", "/p/001.jpg"], "000_pano.jpg")
+    fake_facet.busy = False
+    assert facet.link(["/p/000.jpg", "/p/001.jpg"], "000_pano.jpg")
+    assert fake_facet.made == {"/p/000_pano.jpg": {"/p/000.jpg", "/p/001.jpg"}}
+    assert facet.sets()[0].made == ("/p/000_pano.jpg",)
+
+
+@pytest.mark.parametrize("count", [1, 500, 501, 1200])
+def test_a_photo_of_many_frames_is_linked_in_several_calls(fake_facet, facet, count):
+    rows = _rows("p", count)
+    fake_facet.sets = {rows[0]["path"]: ("panorama", rows)}
+    paths = [row["path"] for row in rows]
+    assert facet.link(paths, "pano.jpg")
+    asked = [arguments["sources"] for _, arguments in fake_facet.calls]
+    assert max(map(len, asked)) <= 500
+    assert {sources[0] for sources in asked} == {paths[0]}
+    assert set().union(*asked) == set(paths)
+
+
+def test_a_token_that_may_not_link_is_found_without_a_link(fake_facet, facet):
+    assert facet.why_not_link() == ""
+    fake_facet.before = lambda *_: {"ok": False, "error": "forbidden_level", "message": "link_made_from needs edition"}
+    assert facet.why_not_link() == "link_made_from needs edition"
+    assert fake_facet.made == {}
+
+
 def test_a_refused_token_is_never_shown(fake_facet):
     with pytest.raises(FacetError, match="refused the token") as error:
         Facet(fake_facet.url, "wrong-secret").sets()

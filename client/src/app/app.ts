@@ -5,27 +5,29 @@ import { MatFormField, MatPrefix } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
+import { TextKey, TranslatePipe } from './core/i18n';
 import { MergeStore, SetRow } from './core/merge-store';
 import { JobsPanel } from './jobs/jobs-panel';
 import { SetCard } from './sets/set-card';
 import { IconButton } from './shared/icon-button';
+import { LanguageMenu } from './shared/language-menu';
 
 interface Folder {
   readonly name: string;
   readonly sets: SetRow[];
 }
 
-const KINDS = [
-  { kind: '', name: 'All', icon: 'apps' }, // the others look as they do in Facet
-  { kind: 'panorama', name: 'Panoramas', icon: 'panorama_photosphere' },
-  { kind: 'hdr_panorama', name: 'HDR panoramas', icon: 'vrpano' },
-  { kind: 'bracket', name: 'Brackets', icon: 'hdr_on' },
+const KINDS: { kind: string; name: TextKey; icon: string }[] = [
+  { kind: '', name: 'kind.all', icon: 'apps' }, // the others look as they do in Facet
+  { kind: 'panorama', name: 'kind.panoramas', icon: 'panorama_photosphere' },
+  { kind: 'hdr_panorama', name: 'kind.hdr_panoramas', icon: 'vrpano' },
+  { kind: 'bracket', name: 'kind.brackets', icon: 'hdr_on' },
 ];
 
 @Component({
   selector: 'app-root',
-  imports: [FormsModule, IconButton, JobsPanel, MatCheckbox, MatFormField, MatIcon, MatInput, MatOption, MatPrefix, MatSelect,
-    SetCard],
+  imports: [FormsModule, IconButton, JobsPanel, LanguageMenu, MatCheckbox, MatFormField, MatIcon, MatInput, MatOption,
+    MatPrefix, MatSelect, SetCard, TranslatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './app.html',
 })

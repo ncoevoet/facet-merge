@@ -25,7 +25,7 @@ format = "jpeg"
 # What develops RAW files: "auto" takes darktable when it is installed, else the built-in converter ("rawpy").
 developer = "auto"
 
-# Where merged photos go. Empty: beside the photos they were made from, where Facet finds them at its next scan.
+# Where merged photos go. Empty: beside the photos they were made from. Only there can Facet link them to these photos.
 save_to = ''
 
 # Only needed when Facet names your photos differently than this computer, for example because Facet runs on a NAS.

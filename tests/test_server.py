@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -18,6 +19,7 @@ from facet_merge.merge import MergeError
 from facet_merge.places import result_pictures
 from facet_merge.server import MAX_BODY, POST_HEADER, Server
 from facet_merge.settings import Settings
+from facet_merge.texts import Text
 from facet_merge.work import Work
 
 
@@ -60,7 +62,6 @@ def ask(server, method: str, path: str, body: object = None, **changes):
 
 def test_the_printed_address_opens_the_page_and_drops_the_key(server):
     url = urlsplit(server.address)
-    assert url.hostname == "127.0.0.1"
     response, _ = ask(server, "GET", f"/?{url.query}", Cookie=None)
     assert (response.status, response.headers["Location"]) == (303, "/")
     cookie = response.headers["Set-Cookie"]
@@ -80,6 +81,31 @@ def test_the_address_for_the_browser_opens_the_page_once(server):
         response, _ = ask(server, "GET", f"/?{query}", Cookie=None)
         assert response.status == status
         assert (status == 303) == (server.key in response.headers.get("Set-Cookie", ""))
+
+
+@pytest.mark.parametrize(("facet_url", "host"), [
+    ("http://localhost:5000", "localhost"), ("http://127.0.0.1:5000", "127.0.0.1"), ("https://nas.example", "127.0.0.1")])
+def test_the_address_has_the_host_name_of_a_facet_on_this_computer(fake_facet, facet_url, host):
+    """Only then does the browser send the language that was chosen in Facet."""
+    server = Server(Work(Facet(fake_facet.url, TOKEN), Settings(facet_url=facet_url)), 0)
+    for one in server._sockets:
+        one.close()
+    assert {urlsplit(address).hostname for address in (server.address, server.address_for_browser())} == {host}
+
+
+def test_nobody_else_can_listen_where_a_browser_looks_for_localhost(server):
+    hosts = ["127.0.0.1"]
+    try:
+        socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+        hosts.append("::1")
+    except OSError:
+        pass  # no IPv6 here
+    assert [one.getsockname()[0] for one in server._sockets] == hosts
+    for host in hosts:
+        connection = http.client.HTTPConnection(host, server.port, timeout=10)
+        connection.request("GET", "/", headers={"Host": f"localhost:{server.port}"})
+        assert connection.getresponse().status == 403  # facet-merge asks for its key
+        connection.close()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Only Linux shows other accounts how a program was started")
@@ -197,7 +223,7 @@ def test_a_frame_is_shown_until_there_is_a_preview(server, fake_facet, monkeypat
 def test_the_page_sees_each_step_and_the_time_that_passes(server, monkeypatch):
     go_on, set_id = threading.Event(), next(iter(server.work.sets))
 
-    def slow_merge(facet, merges, chosen, settings, report, stop):
+    def slow_merge(facet, merges, chosen, settings, report, stop, refused):
         report("Joining the frames", 0.8)
         go_on.wait(10)
         raise MergeError("The frames do not line up")
@@ -222,7 +248,7 @@ def test_the_page_sees_each_step_and_the_time_that_passes(server, monkeypatch):
 def test_a_merge_that_is_done_shows_its_photo(server, monkeypatch, tmp_path, problem):
     set_id = next(iter(server.work.sets))
 
-    def quick_merge(facet, merges, chosen, settings, report, stop):
+    def quick_merge(facet, merges, chosen, settings, report, stop, refused):
         for path, content in zip(result_pictures(chosen.id), (b"small", b"large"), strict=True):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
@@ -250,3 +276,46 @@ def test_facets_message_reaches_the_page(server, fake_facet):
     response, data = ask(server, "POST", "/api/refresh", {})
     assert response.status == 502
     assert json.loads(data)["detail"] == "Facet is busy"
+
+
+def in_the_language(server, language: str) -> dict[str, str]:
+    """The headers of a browser in which this language was chosen in Facet."""
+    return {"Cookie": f"{cookie_of(server)}={server.key}; facet_lang={language}", "Accept-Language": "de"}
+
+
+def test_the_page_gets_its_texts_in_the_language_chosen_in_facet(server):
+    given = json.loads(ask(server, "GET", "/api/i18n", **in_the_language(server, "fr"))[1])
+    assert (given["language"], given["texts"]["card.merge"]) == ("fr", "Fusionner")
+    assert [one["code"] for one in given["languages"]] == ["en", "fr", "de", "it", "es", "pt", "zh", "ja", "ko"]
+    given = json.loads(ask(server, "GET", "/api/i18n", Accept_Language="de-DE,de;q=0.9")[1])
+    assert (given["language"], given["texts"]["card.merge"]) == ("de", "Zusammenfügen")
+
+
+def test_messages_follow_the_language_of_each_request(server, fake_facet, monkeypatch, tmp_path):
+    held, set_id = threading.Event(), next(iter(server.work.sets))
+
+    def merge(facet, merges, chosen, settings, report, stop, refused):
+        report(Text("step.develop", number=2, count=3), 0.5)
+        held.wait(10)
+        return tmp_path / "a_hdr.jpg", Text("work.not_told", reason=Text("facet.http", code=500))
+    monkeypatch.setattr(work_module, "merge_and_note", merge)
+    server.work.start()
+    ask(server, "POST", "/api/merge", {"ids": [set_id], "format": "jpeg"})
+
+    def job(language: str) -> dict:
+        state = json.loads(ask(server, "GET", "/api/state", **in_the_language(server, language))[1])
+        assert state["language"] == language
+        return state["jobs"][0]
+    assert wait_for(lambda: job("fr")["step"] == "Développement de 2 sur 3")
+    assert job("en")["step"] == "Developing 2 of 3"
+    held.set()
+    assert wait_for(lambda: job("en")["state"] == "done")
+    assert job("en")["error"] == "The photo is saved, but Facet could not be told about it: Facet answered with HTTP 500"
+    assert job("de")["error"] == ("Das Foto ist gespeichert, aber Facet konnte nicht darüber informiert werden: "
+                                  "Facet hat mit HTTP 500 geantwortet")
+    server.work.close()
+    fake_facet.before = lambda name, arguments: 500
+    response, data = ask(server, "POST", "/api/refresh", {}, **in_the_language(server, "fr"))
+    assert (response.status, json.loads(data)["detail"]) == (502, "Facet a répondu avec le code HTTP 500")
+    refused = ask(server, "GET", "/", Cookie="facet_lang=fr")[1].decode()
+    assert refused == "Ouvrez l'adresse que facet-merge a affichée à son démarrage."

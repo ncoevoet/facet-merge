@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, computed, effect, ElementRef, injec
 import { MatDialog } from '@angular/material/dialog';
 import { MatIcon } from '@angular/material/icon';
 import { DescribeSetPipe } from '../core/describe-set.pipe';
+import { I18n, TranslatePipe } from '../core/i18n';
 import { isActive, JobRow, MergeStore } from '../core/merge-store';
 import { CopyPath } from '../shared/copy-path';
 import { IconButton } from '../shared/icon-button';
@@ -15,11 +16,11 @@ import { jobResult, JobResultPipe } from './job-result.pipe';
 /** The queue in the corner: the merge that runs, those that wait, and those that ended, newest first. */
 @Component({
   selector: 'app-jobs-panel',
-  imports: [CopyPath, DescribeSetPipe, IconButton, JobProgress, JobResultPipe, KeepFocusDirective, MatIcon],
+  imports: [CopyPath, DescribeSetPipe, IconButton, JobProgress, JobResultPipe, KeepFocusDirective, MatIcon, TranslatePipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (rows().length) {
-      <section aria-label="Merges" class="fixed right-4 bottom-4 z-20 w-[min(24rem,100vw-2rem)] overflow-hidden rounded-lg border
+      <section [attr.aria-label]="'jobs.title' | translate" class="fixed right-4 bottom-4 z-20 w-[min(24rem,100vw-2rem)] overflow-hidden rounded-lg border
         border-(--mat-sys-outline) bg-(--mat-sys-surface-container) shadow-xl shadow-black/60">
         <div class="flex items-center">
           <button #toggle type="button" class="flex min-h-11 flex-1 cursor-pointer items-center gap-1 px-2 text-left
@@ -28,8 +29,8 @@ import { jobResult, JobResultPipe } from './job-result.pipe';
             <span>{{ summary() }}</span>
           </button>
           @if (ended().length) {
-            <app-icon-button class="mr-2" icon="clear_all" tip="Clear finished" label="Clear finished merges from the list"
-              (click)="forget(ended())" />
+            <app-icon-button class="mr-2" icon="clear_all" [tip]="'jobs.clear' | translate"
+              [label]="'jobs.clear_long' | translate" (click)="forget(ended())" />
           }
         </div>
         @if (open()) {
@@ -50,14 +51,16 @@ import { jobResult, JobResultPipe } from './job-result.pipe';
                 </div>
                 <div appKeepFocus class="flex items-center">
                   @if (row.active) {
-                    <app-icon-button icon="stop" tip="Stop" [label]="'Stop the merge of ' + job.name" (click)="store.stop(job.id)" />
+                    <app-icon-button icon="stop" [tip]="'job.stop' | translate" [label]="'job.stop_named' | translate: { name: job.name }"
+                      (click)="store.stop(job.id)" />
                   } @else {
                     @if (job.state === 'done') {
-                      <app-icon-button icon="visibility" tip="View" [label]="'View ' + job.name" (click)="view(job)" />
+                      <app-icon-button icon="visibility" [tip]="'jobs.view' | translate"
+                        [label]="'jobs.view_named' | translate: { name: job.name }" (click)="view(job)" />
                       <app-copy-path [path]="job.result" />
                     }
-                    <app-icon-button icon="close" tip="Remove from the list" [label]="'Remove ' + job.name + ' from the list'"
-                      (click)="forget([job])" />
+                    <app-icon-button icon="close" [tip]="'jobs.remove' | translate"
+                      [label]="'jobs.remove_named' | translate: { name: job.name }" (click)="forget([job])" />
                   }
                 </div>
               </li>
@@ -70,6 +73,7 @@ import { jobResult, JobResultPipe } from './job-result.pipe';
 })
 export class JobsPanel {
   protected readonly store = inject(MergeStore);
+  private readonly i18n = inject(I18n);
   private readonly dialog = inject(MatDialog);
   private readonly toggle = viewChild<ElementRef<HTMLButtonElement>>('toggle');
 
@@ -81,8 +85,9 @@ export class JobsPanel {
     const [running] = this.inState('running');
     const waiting = this.inState('waiting').length;
     const failed = this.inState('failed').length;
-    return [running && `Merging, ${Math.round(100 * running.share)} %`, waiting && `${waiting} waiting`,
-      failed && `${failed} failed`].filter(Boolean).join(', ') || 'Merges finished';
+    return [running && this.i18n.t('jobs.running', { percent: Math.round(100 * running.share) }),
+      waiting && this.i18n.t('jobs.waiting', { count: waiting }), failed && this.i18n.t('jobs.failed', { count: failed })]
+      .filter(Boolean).join(' · ') || this.i18n.t('jobs.finished');
   });
 
   constructor() {
@@ -92,7 +97,7 @@ export class JobsPanel {
       const jobs = this.store.jobs();
       const ended = jobs.filter((job) => running.has(job.id) && !isActive(job));
       running = new Set(jobs.filter(isActive).map((job) => job.id));
-      if (ended.length) void announcer.announce(ended.map((job) => `${job.name}: ${jobResult(job)}`).join('. '));
+      if (ended.length) void announcer.announce(ended.map((job) => `${job.name}: ${jobResult(this.i18n, job)}`).join('\n'));
     });
   }
 
@@ -104,7 +109,7 @@ export class JobsPanel {
 
   protected view(job: JobRow): void {
     const set = this.store.setById().get(job.id);
-    if (set) openViewer(this.dialog, mergedPicture(set, job.result));
+    if (set) openViewer(this.dialog, mergedPicture(this.i18n, set, job.result));
   }
 
   private inState(state: JobRow['state']): JobRow[] {

@@ -2,6 +2,7 @@ import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import type { components } from './api/schema';
+import { I18n, TextKey } from './i18n';
 
 export type SetRow = components['schemas']['SetRow'];
 export type JobRow = components['schemas']['JobRow'];
@@ -11,18 +12,17 @@ type State = components['schemas']['State'];
 
 const BUSY_MS = 1000;
 const IDLE_MS = 3000;
-const NOTHING: State = { previews: {}, making: [], frames: [], jobs: [] };
+const NOTHING: State = { language: '', previews: {}, making: [], frames: [], jobs: [] };
 
 export function isActive(job: JobRow | undefined): boolean {
   return job?.state === 'waiting' || job?.state === 'running';
 }
 
-function explain(error: unknown): string {
-  if (!(error instanceof HttpErrorResponse)) return String(error);
-  if (!error.status) return 'facet-merge does not answer. Is it still running?';
-  if (error.status === 403) return 'facet-merge was started again. Open the address it printed.';
-  const detail: unknown = error.error?.detail;
-  return typeof detail === 'string' ? detail : 'facet-merge refused the request.';
+/** What went wrong: a text of the page, or what the server said. */
+interface Trouble {
+  readonly key?: TextKey;
+  readonly said?: string;
+  readonly refusal?: boolean;
 }
 
 /** Whether the server refused one action only: it goes on answering the page. */
@@ -34,17 +34,22 @@ function isRefusal(error: unknown): boolean {
 @Injectable({ providedIn: 'root' })
 export class MergeStore {
   private readonly http = inject(HttpClient);
+  private readonly i18n = inject(I18n);
   private readonly state = signal<State>(NOTHING, { equal: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   /** The newest problem. A refused action stays until another one works, the rest until the server answers again. */
-  private readonly trouble = signal({ text: '', refusal: false });
+  private readonly trouble = signal<Trouble>({});
   private next: ReturnType<typeof setTimeout> | undefined;
+  private reads = 0;
   private done = '';
 
   readonly sets = signal<readonly SetRow[]>([]);
   readonly loaded = signal(false);
   readonly saveTo = signal('');
   readonly format = signal<Format>('jpeg');
-  readonly problem = computed(() => this.trouble().text);
+  readonly problem = computed(() => {
+    const { key, said = '' } = this.trouble();
+    return key ? this.i18n.t(key) : said;
+  });
   readonly previews = computed(() => this.state().previews);
   readonly frames = computed(() => new Set(this.state().frames));
   readonly jobs = computed(() => this.state().jobs);
@@ -56,9 +61,9 @@ export class MergeStore {
     if (!document.hidden || !this.loaded()) {
       try {
         await this.read();
-        if (!this.trouble().refusal) this.trouble.set({ text: '', refusal: false });
+        if (!this.trouble().refusal) this.trouble.set({});
       } catch (error) {
-        this.trouble.set({ text: explain(error), refusal: false });
+        this.trouble.set(this.explain(error));
       }
     }
     this.askLater();
@@ -84,6 +89,12 @@ export class MergeStore {
     return this.change('forget', { ids });
   }
 
+  /** Change the language of the page, and with it that of the server's messages. */
+  speak(language: string): Promise<void> {
+    this.i18n.choose(language);
+    return this.attempt(() => this.read());
+  }
+
   /** Have the pictures of these sets made next, instead of those asked for before. */
   async wantPictures(ids: string[]): Promise<void> {
     await this.post('pictures', { ids });
@@ -104,10 +115,18 @@ export class MergeStore {
   private async attempt(action: () => Promise<void>): Promise<void> {
     try {
       await action();
-      this.trouble.set({ text: '', refusal: false });
+      this.trouble.set({});
     } catch (error) {
-      this.trouble.set({ text: explain(error), refusal: isRefusal(error) });
+      this.trouble.set({ ...this.explain(error), refusal: isRefusal(error) });
     }
+  }
+
+  private explain(error: unknown): Trouble {
+    if (!(error instanceof HttpErrorResponse)) return { said: String(error) };
+    if (!error.status) return { key: 'trouble.away' };
+    if (error.status === 403) return { key: 'trouble.restarted' };
+    const detail: unknown = error.error?.detail;
+    return typeof detail === 'string' ? { said: detail } : { key: 'trouble.refused' };
   }
 
   private async load(): Promise<void> {
@@ -119,13 +138,15 @@ export class MergeStore {
   }
 
   private async read(): Promise<void> {
+    const read = ++this.reads;
     const state = await firstValueFrom(this.http.get<State>('/api/state'));
     const done = state.jobs.filter((job) => job.state === 'done').map((job) => job.id + job.result).join();
     if (done !== this.done || !this.loaded()) {
       await this.load(); // the sets now say what they were merged into
       this.done = done;
     }
-    this.state.set(state);
+    if (state.language !== this.i18n.language()) await this.i18n.load(); // it was changed in Facet, or in another tab
+    if (read === this.reads) this.state.set(state); // else a newer answer is there, or on its way
   }
 
   private askLater(): void {

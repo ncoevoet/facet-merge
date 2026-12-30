@@ -7,8 +7,10 @@ import signal
 import sys
 import threading
 import webbrowser
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import NoReturn, get_args
 
 from facet_merge import __version__
@@ -21,9 +23,10 @@ from facet_merge.save import Merges
 from facet_merge.server import PAGE, PORT, Server
 from facet_merge.sets import KIND_NAMES, SetSummary
 from facet_merge.settings import Format, Settings, SettingsError
-from facet_merge.work import Work, explain, merge_and_note
+from facet_merge.work import TELL_AGAIN_S, Work, explain, merge_and_note, merged_photos, tell_again
 
 SAMPLE = 3  # sets whose files ``check`` looks for
+WAIT_FOR_FACET_S = 600
 
 
 def _port(text: str) -> int:
@@ -78,6 +81,10 @@ def check(settings: Settings) -> int:
         tell(False, f"Facet: {error}")
         return problems
     tell(True, f"Facet at {settings.facet_url}: {len(sets)} sets")
+    if not settings.save_to:
+        refused = facet.why_not_link()
+        tell(not refused, f"Facet cannot be told about merged photos: {refused}" if refused
+             else "Facet can be told about merged photos")
     folders = list({split(one.lead)[0]: one for one in sets}.values())
     for one in folders[::max(1, len(folders) // SAMPLE)][:SAMPLE]:
         try:
@@ -88,23 +95,43 @@ def check(settings: Settings) -> int:
     return problems
 
 
+def _tell_the_rest(facet: Facet, merges: Merges, refused: dict[Path, str]) -> None:
+    """Give Facet time to scan the last photos: it does one at a time."""
+    end, said = threading.Event(), False
+    timer = threading.Timer(WAIT_FOR_FACET_S, end.set)
+    timer.daemon = True
+    timer.start()
+    while not tell_again(facet, merges, end, refused):
+        if end.is_set():
+            print("Facet is still busy or away. The next merge tells it about the photos that are left.")
+            break
+        if not said:
+            print("Waiting for Facet, which is busy or away", flush=True)
+        said = True
+        end.wait(TELL_AGAIN_S)
+    timer.cancel()
+    for reason, count in Counter(refused.values()).items():
+        print(f"Facet does not link {count} of the merged photos: {reason}", file=sys.stderr)
+
+
 def merge_sets(settings: Settings, args: argparse.Namespace) -> int:
     """List or merge the chosen sets. Returns how many failed."""
     facet, merges = _connect(settings), Merges()
     if args.format:
         settings = replace(settings, format=args.format)
-    merged = {} if args.again else merges.results()
-    chosen: list[SetSummary] = [one for one in sorted(facet.sets(), key=lambda one: one.lead)
+    sets = facet.sets()
+    merged = {} if args.again else merged_photos(sets, merges, settings)
+    chosen: list[SetSummary] = [one for one in sorted(sets, key=lambda one: one.lead)
                                 if args.kind in (None, one.kind) and one.id not in merged
                                 and (not args.path_prefix or below(one.lead, args.path_prefix) is not None)]
     chosen = chosen[:args.limit]
-    failed = 0
+    failed, refused = 0, dict[Path, str]()
     for number, one in enumerate(chosen, 1):
         print(f"{number}/{len(chosen)}  {KIND_NAMES[one.kind]}, {one.frame_count} frames: {one.lead}", flush=True)
         if not args.apply:
             continue
         try:
-            result, problem = merge_and_note(facet, merges, one, settings, lambda *_: None, threading.Event())
+            result, problem = merge_and_note(facet, merges, one, settings, lambda *_: None, threading.Event(), refused)
         except Exception as error:  # the other sets go on
             failed += 1
             print(f"      failed: {explain(error)}", file=sys.stderr)
@@ -112,7 +139,11 @@ def merge_sets(settings: Settings, args: argparse.Namespace) -> int:
         print(f"      saved as {result}")
         if problem:
             print(f"      {problem}", file=sys.stderr)
-    if not args.apply:
+    if not chosen:
+        print("Nothing to merge.")
+    if args.apply:
+        _tell_the_rest(facet, merges, refused)
+    elif chosen:
         print(f"{len(chosen)} sets. Add --apply to merge them.")
     return failed
 

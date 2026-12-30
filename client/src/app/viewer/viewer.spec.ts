@@ -1,3 +1,4 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MAT_DIALOG_DATA } from '@angular/material/dialog';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +15,7 @@ describe('Viewer', () => {
       disconnect(): void { /* nothing to give back */ }
     });
     TestBed.configureTestingModule({
-      providers: [{ provide: MAT_DIALOG_DATA, useValue: { src: 'small.jpg', large: 'large.jpg', alt: 'A panorama' } }],
+      providers: [{ provide: MAT_DIALOG_DATA, useValue: { src: 'small.jpg', large: 'large.jpg', alt: signal('A panorama') } }],
     });
     viewer = TestBed.createComponent(Viewer);
     await viewer.whenStable();
@@ -47,9 +48,9 @@ describe('Viewer', () => {
   const key = (name: string) => send(stage, new KeyboardEvent('keydown', { key: name, bubbles: true }));
 
   it('counts in pixels of the large picture as soon as that is there', async () => {
-    expect(percent()).toBe('42 %');
+    expect(percent()).toBe('42%');
     await loaded(1, 8000, 2000);
-    expect(percent()).toBe('13 %');
+    expect(percent()).toBe('13%');
     expect(viewer.nativeElement.querySelector('mat-progress-bar')).toBeNull();
   });
 
@@ -87,18 +88,18 @@ describe('Viewer', () => {
   it('goes to each pixel and back with a double-click', async () => {
     const twice = () => send(stage, new MouseEvent('dblclick', { clientX: 500, clientY: 400 }));
     await twice();
-    expect(percent()).toBe('100 %');
+    expect(percent()).toBe('100%');
     await twice();
     expect(drawn()).toBe('translate(0px, 0px) scale(1)');
   });
 
   it('works from the keyboard', async () => {
     await key('1');
-    expect(percent()).toBe('100 %');
+    expect(percent()).toBe('100%');
     await key('ArrowRight');
     expect(drawn()).toBe('translate(-80px, 0px) scale(2.4)');
     await key('-');
-    expect(percent()).toBe('71 %');
+    expect(percent()).toBe('71%');
     await key('0');
     expect(drawn()).toBe('translate(0px, 0px) scale(1)');
   });

@@ -17,6 +17,7 @@ from facet_merge import pictures
 from facet_merge.facet import Facet
 from facet_merge.programs import ProgramError, Stopped, run_to_end
 from facet_merge.sets import BRACKET, SetSummary, preview_frames
+from facet_merge.texts import Text
 
 LIMIT_S = 60
 SIZE = 640
@@ -47,7 +48,7 @@ def _bracket(frames: Sequence[np.ndarray]) -> np.ndarray:
 def _panorama(frames: Sequence[np.ndarray]) -> np.ndarray:
     status, picture = cv2.Stitcher.create(cv2.Stitcher_PANORAMA).stitch(frames)
     if status != cv2.Stitcher_OK:
-        raise NoPreview("The small pictures could not be joined")
+        raise NoPreview(Text("preview.not_joined"))
     return picture
 
 
@@ -67,7 +68,7 @@ def make_preview(facet: Facet, chosen: SetSummary, out: Path, stop: threading.Ev
     """Make the preview of a set as ``out``. NoPreview is final; after any other error it may work another time."""
     frames = preview_frames(chosen.kind, facet.frames(chosen.lead, stop))
     if len(frames) < 2:
-        raise NoPreview("This set has only one frame left")
+        raise NoPreview(Text("merge.one_frame"))
     size = SMALL_SIZE if len(frames) > MANY_FRAMES else SIZE
     with tempfile.TemporaryDirectory(prefix="preview-", dir=out.parent) as folder:
         files = []
@@ -81,11 +82,11 @@ def make_preview(facet: Facet, chosen: SetSummary, out: Path, stop: threading.Ev
         ready = Path(folder, "out.jpg")
         # -P: a file in the folder that facet-merge was started from must not take the place of a module.
         command = [sys.executable, "-P", "-m", "facet_merge.preview", chosen.kind, str(ready), *map(str, files)]
-        code = run_to_end("The preview", command, stop, limit_s, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        code = run_to_end(Text("preview.name"), command, stop, limit_s, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if code == CANNOT_BE_JOINED:
-            raise NoPreview("The small pictures could not be joined")
+            raise NoPreview(Text("preview.not_joined"))
         if code:
-            raise ProgramError(f"The preview failed with exit code {code}")
+            raise ProgramError(Text("program.failed", name=Text("preview.name"), reason=Text("program.exit_code", code=code)))
         ready.replace(out)
 
 

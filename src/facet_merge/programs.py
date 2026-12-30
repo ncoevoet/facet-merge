@@ -16,6 +16,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from facet_merge.texts import Text
+
 HUGIN = ("align_image_stack", "enfuse", "enblend", "pto_gen", "cpfind", "cpclean", "autooptimiser", "checkpto",
          "pano_modify", "nona", "hugin_executor")
 EXIFTOOL = "exiftool"
@@ -98,14 +100,14 @@ def run_to_end(name: str, command: Sequence[str], stop: threading.Event, limit_s
     try:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, **options)
     except OSError as error:
-        raise ProgramError(f"{name} cannot be started: {error.strerror}") from error
+        raise ProgramError(Text("program.not_started", name=name, reason=error.strerror)) from error
     end = time.monotonic() + limit_s
     try:
         while process.poll() is None:
             if stop.wait(0.05):
                 raise Stopped("Stopped")
             if time.monotonic() > end:
-                raise TookTooLong(f"{name} was stopped after {limit_s:.0f} seconds")
+                raise TookTooLong(Text("program.too_long", name=name, seconds=round(limit_s)))
     finally:
         if process.poll() is None:
             _kill(process)
@@ -131,14 +133,15 @@ class Programs:
         self.check_stop()
         path = find(name, self._chosen)
         if path is None:
-            raise ProgramError(f"{name} was not found. Run facet-merge check to see what is missing.")
+            raise ProgramError(Text("program.missing", name=name))
         with self.log.open("ab") as log:
             log.write(f"\n$ {name} {' '.join(arguments)}\n".encode())
             log.flush()
             code = run_to_end(name, [path, *arguments], self._stop, limit_s, cwd=self.work, stdout=log,
                               stderr=subprocess.STDOUT, env=self._environment)
         if code:
-            raise ProgramError(f"{name} failed: {self.last_words() or f'exit code {code}'}")
+            raise ProgramError(Text("program.failed", name=name,
+                                    reason=self.last_words() or Text("program.exit_code", code=code)))
 
     def last_words(self) -> str:
         """The last line in the log, for an error message."""
@@ -149,6 +152,6 @@ class Programs:
         """Run ExifTool commands, each a list of arguments, through an argument file."""
         lines = [line for command in commands for line in ("-execute", *command)][1:]
         if any("\n" in line or "\r" in line for line in lines):
-            raise ProgramError("A value for ExifTool holds a line break")
+            raise ProgramError(Text("program.line_break"))
         (self.work / "exiftool.args").write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.run(EXIFTOOL, "-@", "exiftool.args", "-common_args", "-q", "-overwrite_original")

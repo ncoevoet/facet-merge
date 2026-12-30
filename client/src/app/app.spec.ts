@@ -6,10 +6,12 @@ import { of, Subject, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { signRequest } from './app.config';
-import type { JobRow, SetRow } from './core/merge-store';
+import { JobRow, MergeStore, SetRow } from './core/merge-store';
+import english from '../../../src/facet_merge/translations/en.json';
+import french from '../../../src/facet_merge/translations/fr.json';
 
 const makeSet = (id: string, more: Partial<SetRow> = {}): SetRow =>
-  ({ id, name: `${id}.cr3`, folder: '/2025/08', kind: 'bracket', kind_name: 'Bracket', frames: 3, merged: '', ...more });
+  ({ id, name: `${id}.cr3`, folder: '/2025/08', kind: 'bracket', frames: 3, merged: '', ...more });
 const makeJob = (id: string, more: Partial<JobRow> = {}): JobRow =>
   ({ id, name: `${id}.cr3`, state: 'running', step: 'Developing 1 of 3', share: 0.25, seconds: 4, error: '', result: '',
     format: 'jpeg', ...more });
@@ -34,7 +36,13 @@ class FakeServer {
       this.onPost(what, (request.body as { ids?: string[] }).ids ?? []);
       return this.held ?? of(new HttpResponse({ status: 204 }));
     }
-    const body = what === 'sets' ? { sets: this.sets, format: this.format, save_to: '/merged' } : this.state;
+    const language = document.cookie.match(/facet_lang=(\w+)/)?.[1] ?? 'en';
+    const body = {
+      sets: { sets: this.sets, format: this.format, save_to: '/merged' },
+      i18n: { language, languages: [{ code: 'en', name: 'English' }, { code: 'fr', name: 'Français' }],
+        texts: language === 'fr' ? french : english },
+      state: { language, ...this.state },
+    }[what];
     return of(new HttpResponse({ body: structuredClone(body) }));
   };
 
@@ -94,7 +102,7 @@ describe('App', () => {
     server = new FakeServer();
     server.sets = [
       makeSet('a'),
-      makeSet('b', { kind: 'panorama', kind_name: 'Panorama', frames: 9, merged: '/merged/b_pano.jpg' }),
+      makeSet('b', { kind: 'panorama', frames: 9, merged: '/merged/b_pano.jpg' }),
       makeSet('c', { folder: '/2024/01' }),
     ];
     TestBed.configureTestingModule({ providers: [provideHttpClient(withInterceptors([signRequest, server.answer]))] });
@@ -102,6 +110,7 @@ describe('App', () => {
 
   afterEach(() => {
     root.remove();
+    document.cookie = 'facet_lang=;max-age=0;path=/';
     vi.unstubAllGlobals();
   });
 
@@ -206,7 +215,7 @@ describe('App', () => {
       makeJob('x', { state: 'failed', error: 'A frame is missing' }), makeJob('a'), makeJob('c', { state: 'waiting' })];
     await open();
     const panel = root.querySelector('app-jobs-panel');
-    expect(panel?.querySelector('button')?.textContent).toContain('Merging, 25 %, 1 waiting, 1 failed');
+    expect(panel?.querySelector('button')?.textContent).toContain('Merging, 25% · 1 waiting · 1 failed');
     const rows = [...(panel?.querySelectorAll('li') ?? [])].map((row) => row.textContent);
     expect(rows.map((row) => row?.match(/\w\.cr3/)?.[0])).toEqual(['a.cr3', 'c.cr3', 'x.cr3', 'b.cr3']);
     expect(rows[1]).toContain('Waiting for its turn');
@@ -321,6 +330,55 @@ describe('App', () => {
     server.failure = null;
     await vi.waitFor(() => expect(message()).toBe(''), { timeout: 5000 });
   }, 12000);
+
+  it('follows the language chosen in Facet, while it is open', async () => {
+    server.state.jobs = [makeJob('b', { state: 'done', result: '/merged/b_pano.jpg', seconds: 80 })];
+    await open();
+    expect(cards()[1]?.textContent).toContain('Panorama, 9 frames');
+    document.cookie = 'facet_lang=fr;path=/'; // as Facet does
+    await vi.waitFor(() => expect(cards()[1]?.textContent).toContain('Panorama, 9 images'), { timeout: 5000 });
+    expect(root.querySelector('app-jobs-panel li')?.textContent).toContain('Fusionné en 1 min 20 s');
+    expect(button('Panoramas HDR')).toBeTruthy();
+    expect(document.documentElement.lang).toBe('fr');
+  }, 8000);
+
+  it('changes the language of the page and of Facet', async () => {
+    await open();
+    await press('Switch language');
+    const choices = () => [...document.querySelectorAll('[role=menuitemradio]')];
+    expect(choices().map((one) => [one.getAttribute('lang'), one.getAttribute('aria-checked')]))
+      .toEqual([['en', 'true'], ['fr', 'false']]);
+    (choices()[1] as HTMLElement).click();
+    await page.whenStable();
+    expect(document.cookie).toContain('facet_lang=fr');
+    expect(button('Changer de langue')).toBeTruthy();
+    expect(cards()[0]?.textContent).toContain('Fusionner');
+  });
+
+  it('says what is on screen already in the new language, without waiting', async () => {
+    server.state.previews = { a: 'The small pictures could not be joined' };
+    await open();
+    await press('Enlarge the picture of b.cr3');
+    const large = document.querySelector('mat-dialog-container');
+    const heading = () => document.getElementById(large?.getAttribute('aria-labelledby') ?? '')?.textContent;
+    expect(heading()).toBe('b.cr3: Panorama, 9 frames, merged into b_pano.jpg');
+    server.state.previews = { a: "Les petites images n'ont pas pu être assemblées" };
+    await TestBed.inject(MergeStore).speak('fr');
+    await page.whenStable();
+    expect(heading()).toContain('Panorama, 9 images, fusionné dans b_pano.jpg');
+    expect(cards()[0]?.textContent).toContain("Les petites images n'ont pas pu être assemblées");
+  });
+
+  it('says a problem in the language chosen in Facet since', async () => {
+    const message = () => root.querySelector('[role=alert]')?.textContent?.trim();
+    await open();
+    server.failure = new HttpErrorResponse({ status: 422 });
+    await press('Merge: a.cr3');
+    expect(message()).toBe('facet-merge refused the request.');
+    server.failure = null;
+    document.cookie = 'facet_lang=fr;path=/'; // as Facet does
+    await vi.waitFor(() => expect(message()).toBe('facet-merge a refusé la demande.'), { timeout: 5000 });
+  }, 8000);
 
   it('tells how Facet finds sets when it has none', async () => {
     server.sets = [];

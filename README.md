@@ -40,12 +40,13 @@ For an update, do the same with the newer file. To run it from the source instea
 
 1. Copy [`addon.json`](addon.json) to `addons/facet-merge/addon.json` in the folder of Facet's database.
 2. Switch add-ons on in Facet's `scoring_config.json`: `"addons": {"enabled": true}`, then restart Facet.
-3. Mint a token for this add-on. The add-on can only read photos, whatever the level of the token:
+3. Mint a token for this add-on. Its level is `edition` because the add-on tells Facet what a merged photo was made
+   from. That and reading is all it can do in Facet, whatever the level of the token:
 
    ```bash
    curl -X POST http://localhost:5000/api/mcp/tokens \
      -H "Authorization: Bearer <your session token>" -H "Content-Type: application/json" \
-     -d '{"name": "facet-merge", "level": "readonly", "addon_id": "facet-merge"}'
+     -d '{"name": "facet-merge", "level": "edition", "addon_id": "facet-merge"}'
    ```
 
    Facet's [add-ons guide](https://github.com/ncoevoet/facet/blob/master/docs/ADDONS.md) explains where the session
@@ -76,8 +77,21 @@ Click a picture to see it large. The mouse wheel or two fingers zoom, dragging m
 switches between the whole picture and its real pixels. Keys: `+`, `-`, `0` (whole picture), `1` (real pixels), arrows,
 `Esc`.
 
+The page speaks the nine languages of Facet. It uses the one chosen in Facet, also when that changes while the page is
+open. For this, Facet must run on this computer, and `facet_url` must have the host name you open Facet with:
+`localhost` and `127.0.0.1` are two different ones to a browser. Otherwise the page uses the language of the browser. The
+language button at the top right changes it, and Facet's page follows when it is loaded again, if both have the same host
+name. Commands and the messages of other programs stay in English.
+
 Merged photos go beside the photos they were made from, or into the folder set as `save_to` (the page says which). A
-button on each merged set copies the path of its photo. Facet shows merged photos after its next scan.
+button on each merged set copies the path of its photo.
+
+facet-merge tells Facet about each photo it saved beside its frames. The photo page in Facet then shows which photos it
+was made from, and Facet does not take it for a copy of them. Facet scans the new photo at once when
+`viewer.features.show_scan_button` is on in its settings, `viewer.path_mapping` is not set, and the owner of the token may
+start scans (with user accounts: a superadmin). Otherwise the photo shows after Facet's next scan. A Facet that is busy or away is told later: every 30 seconds while the
+page runs, or at the end of the next `facet-merge merge --apply`. Photos in a `save_to` folder are not linked, and Facet
+shows them only when it scans that folder.
 
 Without the page:
 
@@ -86,7 +100,8 @@ facet-merge merge --kind panorama --path-prefix "/photos/2025"          # only l
 facet-merge merge --kind panorama --path-prefix "/photos/2025" --apply  # merges them
 ```
 
-Sets that are merged already are left out, unless you add `--again`. More options: `--limit`, `--format`.
+Sets that are merged already are left out, unless you add `--again`. More options: `--limit`, `--format`. When Facet is
+busy or away at the end, the command waits up to 10 minutes to tell it about the last photos.
 
 ## Settings
 
@@ -141,7 +156,7 @@ A result has at most 170 megapixels and 65,000 pixels a side; a larger panorama 
 
 | Folder | Linux | Windows | macOS |
 |---|---|---|---|
-| Settings, token, and `merges/`: a note on each merged set, so that it is not merged twice | `~/.config/facet-merge` | `%APPDATA%\facet-merge` | `~/Library/Application Support/facet-merge` |
+| Settings, token, and `merges/`: a note on each merged set, so that it is not merged twice, and in `merges/untold/` on each photo Facet has to hear of | `~/.config/facet-merge` | `%APPDATA%\facet-merge` | `~/Library/Application Support/facet-merge` |
 | Cache: previews, copies for the page, work folders | `~/.cache/facet-merge/cache` | `%LOCALAPPDATA%\facet-merge\cache` | `~/Library/Caches/facet-merge/cache` |
 
 When a merge fails, the output of all programs is in `logs` in the cache folder. What belongs to a set that Facet no

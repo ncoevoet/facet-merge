@@ -17,6 +17,7 @@ import rawpy
 from facet_merge import pictures
 from facet_merge.places import PICTURE_ENDINGS, RAW_ENDINGS
 from facet_merge.programs import DARKTABLE, Programs
+from facet_merge.texts import Text
 
 # Steps of a darktable edit that belong to one photo. ``rawprepare`` holds the black level of its own photo: another
 # frame, taken at another ISO, turns black with it. The others crop, straighten or repair one picture.
@@ -62,7 +63,7 @@ def _darktable(run: Programs, frame: str, edit: str | None, out: str) -> None:
             "--disable-opencl", "--conf", "write_sidecar_files=never", "--conf", "plugins/imageio/format/tiff/bpp=16",
             "--conf", "plugins/imageio/format/tiff/compress=0", limit_s=DARKTABLE_LIMIT_S)
     if not (run.work / out).is_file():
-        raise NotSupported(f"darktable did not develop a frame: {run.last_words()}")
+        raise NotSupported(Text("develop.darktable", reason=run.last_words()))
 
 
 def _develop_with_darktable(run: Programs, raws: Sequence[Path], step: Callable[[], None]) -> None:
@@ -93,8 +94,8 @@ def _opened(path: Path) -> Iterator[rawpy.RawPy]:
         with rawpy.imread(str(path)) as raw:
             yield raw
     except rawpy.LibRawError as error:
-        reason = error.args[0].decode(errors="replace") if error.args else "it is damaged"
-        raise NotSupported(f"{path.name} cannot be developed: {reason}") from error
+        reason = error.args[0].decode(errors="replace") if error.args else Text("develop.damaged")
+        raise NotSupported(Text("develop.failed", file=path.name, reason=reason)) from error
 
 
 def _develop_with_rawpy(run: Programs, raws: Sequence[Path], step: Callable[[], None]) -> None:
@@ -134,8 +135,7 @@ def copy_frames(files: Sequence[Path], work: Path, step: Callable[[], None]) -> 
     for number, file in enumerate(files, 1):
         ending = file.suffix.lower()
         if ending not in RAW_ENDINGS | PICTURE_ENDINGS:
-            raise NotSupported(f"{file.name}: {ending or 'this kind of'} files cannot be merged yet, only RAW, "
-                               "JPEG, PNG and TIFF. A RAW of the same name beside it would be used.")
+            raise NotSupported(Text("develop.wrong_kind", file=file.name))
         copy = work / f"{number:04d}{ending}"
         shutil.copyfile(file, copy)
         if ending in RAW_ENDINGS and _sidecar(file).is_file():

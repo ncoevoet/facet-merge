@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 
 from facet_merge import settings
-from facet_merge.places import HOME_ENV
+from facet_merge.places import HOME_ENV, split
 from facet_merge.programs import EXIFTOOL, HUGIN, find
 from facet_merge.sets import BRACKET, PANORAMA
 
@@ -76,10 +76,12 @@ def photo(path: Path, picture: np.ndarray, shutter: float, second: int) -> dict:
 
 
 class FakeFacet:
-    """Answers the three tools the way Facet does. ``sets`` maps a lead path to its kind and rows."""
+    """Answers the tools the way Facet does. ``sets`` maps a lead path to its kind and rows."""
 
     def __init__(self) -> None:
         self.sets: dict[str, tuple[str, list[dict]]] = {}
+        self.made: dict[str, set[str]] = {}  # the photos made from others, and which
+        self.busy = False
         self.thumbnails: dict[str, bytes] = {}
         self.calls: list[tuple[str, dict]] = []
         # Returns None, or what to do instead: a number is an HTTP status, bytes are an answer that is cut short.
@@ -134,15 +136,20 @@ class FakeFacet:
     def answer(self, name: str, arguments: dict) -> list[dict]:
         if name == "list_sets":
             leads = [lead for lead in sorted(self.sets) if lead > arguments["cursor"]]
-            rows = [{"kind": self.sets[lead][0], "lead_path": lead, "frame_count": len(self.sets[lead][1])}
+            rows = [{"kind": self.sets[lead][0], "lead_path": lead, "frame_count": len(self.sets[lead][1]),
+                     "photos_made": sorted(photo for photo, sources in self.made.items() if lead in sources)}
                     for lead in leads[:self.page]]
             more = len(leads) > self.page
             return self.text({"ok": True, "data": {"rows": rows, "total": len(self.sets), "has_more": more,
                                                    "next_cursor": rows[-1]["lead_path"] if more else None}})
-        rows = next((rows for _, rows in self.sets.values()
-                     if any(row["path"] == arguments["path"] for row in rows)), None)
-        if rows is None:
+        asked = arguments["sources"] if name == "link_made_from" else [arguments["path"]]
+        known = {row["path"]: rows for _, rows in self.sets.values() for row in rows}
+        if not known.keys() >= set(asked):
             return self.text({"ok": False, "error": "not_found", "message": "No such set"})
+        rows = known[asked[0]]
+        if name == "link_made_from":
+            self.made[asked[0].replace(split(asked[0])[1], arguments["name"])] = set(asked)
+            return self.text({"ok": True, "data": {"scan": {"started": not self.busy, "busy": self.busy}}})
         if name == "get_set":
             at = arguments["offset"]
             return self.text({"ok": True, "data": {"rows": rows[at:at + self.page], "total": len(rows),

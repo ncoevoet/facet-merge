@@ -25,7 +25,7 @@ Guidance for working in this repository. facet-merge follows the code rules and 
   translates them, through `[folders]` in the settings.
 - **A set is identified by its kind and its lead frame, never by Facet's group number**, which changes with each detection.
 - **Facet allows 120 calls a minute** to an add-on. `facet.py` waits when it says so.
-- **The page listens on 127.0.0.1 only**, checks the `Host` header and needs the key that is made at each start.
+- **The page listens on 127.0.0.1 and ::1 only**, checks the `Host` header and needs the key that is made at each start.
 - **Hugin's points between two unrelated frames are chance.** `merge.py` drops joins with too few of them before it
   optimises, or a panorama is bent or tipped over.
 - **Hugin can only level frames that turn to the side.** Frames above each other come out tipped over at random, so
@@ -56,9 +56,11 @@ npm run build                # into src/facet_merge/web
 ## Differences from Facet
 
 - uv and Python 3.12+ instead of pip, a `venv` folder and Python 3.10.
-- The page is in English only.
+- Every text of the page and of the server's messages is in `src/facet_merge/translations/<language>.json`, in all nine
+  languages of Facet (`texts.py`, `core/i18n.ts`). The server's messages are `Text(key, …)`: `str(error)`, an f-string or
+  `join` around one loses its translation. Commands stay in English.
 - Components are OnPush, and the TypeScript settings are stricter (`noUncheckedIndexedAccess`, `noUnusedLocals`,
   `noUnusedParameters`).
 - Actions in the workflows are pinned to a commit.
 - There are no browser flows (Playwright) and no release script yet.
-- The server has no FastAPI dependencies, so Facet's check for patched ones is left out.
+- The server's one FastAPI dependency reads the language, and no test patches it. Facet's check for patched ones is left out.

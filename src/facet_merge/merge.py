@@ -22,6 +22,7 @@ from facet_merge.programs import DARKTABLE, ProgramError, Programs, find
 from facet_merge.save import finish, publish
 from facet_merge.sets import BRACKET, HDR_PANORAMA, Frame, SetSummary, by_light, middle_exposure, positions
 from facet_merge.settings import Settings
+from facet_merge.texts import Text
 
 MAX_PIXELS = 170_000_000  # what Facet opens
 MAX_SIDE = 65_000  # what a JPEG can hold
@@ -44,14 +45,14 @@ def originals(frames: Sequence[Frame], settings: Settings) -> list[Path]:
     files = best_files(local_path(frame.path, settings.folders) for frame in frames)
     for file in files:
         if not file.is_file():
-            raise Unreachable(f"{file} cannot be found")
+            raise Unreachable(Text("file.missing", file=file))
     return files
 
 
 def uses_darktable(settings: Settings) -> bool:
     found = settings.developer != "rawpy" and find(DARKTABLE, settings.programs) is not None
     if settings.developer == "darktable" and not found:
-        raise ProgramError("The settings ask for darktable, but darktable-cli was not found")
+        raise ProgramError(Text("program.no_darktable"))
     return found
 
 
@@ -61,7 +62,7 @@ def _align(run: Programs, frames: Sequence[Frame], tiffs: Sequence[Path], *optio
             *(tiffs[i].name for i in by_light(frames)))
     aligned = sorted(run.work.glob("al_*.tif"))
     if len(aligned) != len(tiffs):
-        raise MergeError("The frames do not line up")
+        raise MergeError(Text("merge.not_in_line"))
     return aligned
 
 
@@ -72,12 +73,12 @@ def _fuse(run: Programs, aligned: Sequence[Path], out: str) -> None:
 
 
 def _merge_bracket(run: Programs, frames: Sequence[Frame], tiffs: Sequence[Path], report: Report) -> None:
-    report("Aligning the frames", 0.6)
+    report(Text("step.align"), 0.6)
     aligned = _align(run, frames, tiffs, "-C")  # cut to what every frame shows
     run.check_stop()
-    report("Removing ghosts", 0.75)
+    report(Text("step.ghosts"), 0.75)
     remove_ghosts(aligned, by_light(frames).index(middle_exposure(frames)))
-    report("Merging the exposures", 0.85)
+    report(Text("step.exposures"), 0.85)
     _fuse(run, aligned, "out.tif")
 
 
@@ -101,7 +102,7 @@ def _cropped_size(project: Path) -> tuple[int, int]:
         return right - left, bottom - top
     if size := re.search(r"\bw(\d+) h(\d+)", line):
         return int(size[1]), int(size[2])
-    raise MergeError("Hugin found no size for the panorama")
+    raise MergeError(Text("merge.no_size"))
 
 
 def _canvas_scale(project: Path) -> int:
@@ -169,7 +170,7 @@ def _align_panorama(run: Programs) -> Path:
         if weakest_join(cleaned) < FEWEST_POINTS:  # it can throw away a good join: then look at each pair by itself
             run.run("cpclean", "-p", "-o", cleaned.name, sure.name)
     if not weakest_join(sure) or weakest_join(cleaned) < FEWEST_POINTS:
-        raise MergeError("Hugin found too few common details to join all frames")
+        raise MergeError(Text("merge.few_details"))
     run.run("autooptimiser", "-a", "-m", "-l", "-s", "-o", levelled.name, cleaned.name)
     if sideways_turn(levelled) >= LEAST_TURN:
         return levelled
@@ -184,14 +185,14 @@ def _find_joins(run: Programs, names: Sequence[str], view: float | None) -> None
 
 
 def _stitch(run: Programs, tiffs: Sequence[Path], view: float | None, report: Report) -> None:
-    report("Finding common details", 0.7)
+    report(Text("step.details"), 0.7)
     _find_joins(run, [tiff.name for tiff in tiffs], view)
-    report("Aligning the frames", 0.75)
+    report(Text("step.align"), 0.75)
     aligned = _align_panorama(run).name
     run.run("pano_modify", "--canvas=AUTO", "--crop=AUTO", "-o", "cropped.pto", aligned)
     if (scale := _canvas_scale(run.work / "cropped.pto")) < 100:
         run.run("pano_modify", f"--canvas={scale}%", "--crop=AUTO", "-o", "cropped.pto", aligned)
-    report("Joining the frames", 0.8)
+    report(Text("step.join"), 0.8)
     run.run("hugin_executor", "--stitching", "--prefix=out", "cropped.pto")
 
 
@@ -204,8 +205,7 @@ def _new_work_folder(name: str, frame_count: int) -> Path:
                 shutil.rmtree(old, ignore_errors=True)
     free = shutil.disk_usage(base).free
     if free < (needed := frame_count * DISK_PER_FRAME):
-        raise MergeError(f"Not enough disk space in {base}: this set needs about {needed / 1e9:.0f} GB, "
-                         f"{free / 1e9:.0f} GB are free")
+        raise MergeError(Text("merge.disk_full", folder=base, needed=round(needed / 1e9), free=round(free / 1e9)))
     return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=base))
 
 
@@ -220,7 +220,7 @@ def _merge_in(run: Programs, kind: str, stacks: Sequence[Sequence[Frame]], tiffs
     for number, stack in enumerate(stacks):
         files, left = left[:len(stack)], left[len(stack):]
         if len(stack) > 1:
-            report("Merging the exposures", 0.6 + 0.1 * number / len(stacks))
+            report(Text("step.exposures"), 0.6 + 0.1 * number / len(stacks))
             fused = run.work / f"s{number:04d}.tif"
             _fuse(run, _align(run, stack, files), fused.name)  # not cut: Hugin needs every frame of one size
             files = [fused]
@@ -228,17 +228,19 @@ def _merge_in(run: Programs, kind: str, stacks: Sequence[Sequence[Frame]], tiffs
     _stitch(run, joined, view, report)
 
 
+def stacks_of(kind: str, frames: Sequence[Frame]) -> list[list[Frame]]:
+    """The frames that are merged, by the position they were taken at."""
+    if kind == BRACKET:
+        return [list(frames)]
+    return positions(frames) if kind == HDR_PANORAMA else [[frame] for frame in frames]
+
+
 def merge(chosen: SetSummary, frames: Sequence[Frame], settings: Settings, report: Report,
           stop: threading.Event) -> Path:
     """Merge a set and save the new photo. Originals are only read. Returns the new file."""
     if len(frames) < 2:
-        raise MergeError("This set has only one frame left")
-    if chosen.kind == BRACKET:
-        stacks = [list(frames)]
-    elif chosen.kind == HDR_PANORAMA:
-        stacks = positions(frames)
-    else:
-        stacks = [[frame] for frame in frames]
+        raise MergeError(Text("merge.one_frame"))
+    stacks = stacks_of(chosen.kind, frames)
     frames = [frame for stack in stacks for frame in stack]
     lead = local_path(chosen.lead, settings.folders)
     files = originals(frames, settings)
@@ -253,20 +255,20 @@ def merge(chosen: SetSummary, frames: Sequence[Frame], settings: Settings, repor
         done += 1  # each frame is copied, then developed
         count = len(files)
         if done < count:
-            text = f"Copying {done + 1} of {count}"
+            text = Text("step.copy", number=done + 1, count=count)
         elif done < 2 * count:
-            text = f"Developing {done - count + 1} of {count}"
+            text = Text("step.develop", number=done - count + 1, count=count)
         else:
-            text = "Merging"
+            text = Text("step.merge")
         report(text, 0.3 * done / count)
 
     try:
-        report(f"Copying 1 of {len(files)}", 0)
+        report(Text("step.copy", number=1, count=len(files)), 0)
         copies = copy_frames(files, work, step)
         tiffs = develop(run, copies, with_darktable, step)
         _merge_in(run, chosen.kind, stacks, tiffs, report,
                   None if chosen.kind == BRACKET else _field_of_view(run, copies[0]))
-        report("Saving", 0.95)
+        report(Text("step.save"), 0.95)
         merged = pictures.without_alpha(pictures.read(work / "out.tif"))
         place = next((i for i, frame in enumerate(frames) if frame.path == chosen.lead), 0)
         ready = finish(run, merged, copies[place], frames[place].taken, settings.format)

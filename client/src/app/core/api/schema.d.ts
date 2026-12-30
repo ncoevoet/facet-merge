@@ -35,6 +35,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/i18n": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Texts */
+        get: operations["read_texts_api_i18n_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/refresh": {
         parameters: {
             query?: never;
@@ -188,14 +205,22 @@ export interface components {
             /** Seconds */
             seconds: number;
         };
+        /** Language */
+        Language: {
+            /** Code */
+            code: string;
+            /**
+             * Name
+             * @description In the language itself
+             */
+            name: string;
+        };
         /** SetRow */
         SetRow: {
             /** Id */
             id: string;
             /** Kind */
             kind: string;
-            /** Kind Name */
-            kind_name: string;
             /** Folder */
             folder: string;
             /** Name */
@@ -226,6 +251,11 @@ export interface components {
         /** State */
         State: {
             /**
+             * Language
+             * @description The language of these texts; another one when the user chose it in Facet
+             */
+            language: string;
+            /**
              * Previews
              * @description Why a preview failed, by set; nothing for a good one
              */
@@ -241,6 +271,17 @@ export interface components {
             frames: string[];
             /** Jobs */
             jobs: components["schemas"]["JobRow"][];
+        };
+        /** Texts */
+        Texts: {
+            /** Language */
+            language: string;
+            /** Languages */
+            languages: components["schemas"]["Language"][];
+            /** Texts */
+            texts: {
+                [key: string]: string;
+            };
         };
         /** ValidationError */
         ValidationError: {
@@ -300,6 +341,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["State"];
+                };
+            };
+        };
+    };
+    read_texts_api_i18n_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Texts"];
                 };
             };
         };

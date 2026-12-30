@@ -3,29 +3,31 @@
   <header class="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-(--mat-sys-outline-variant)
     bg-(--mat-sys-surface-container) px-4 py-2">
     <h1 class="text-lg font-medium">facet-merge</h1>
-    <div role="group" aria-label="Kind of set" class="flex">
+    <div role="group" [attr.aria-label]="'filter.kind' | translate" class="flex">
       @for (one of kinds; track one.kind) {
-        <app-icon-button [icon]="one.icon" [tip]="one.name" [pressed]="kind() === one.kind" (click)="kind.set(one.kind)" />
+        <app-icon-button [icon]="one.icon" [tip]="one.name | translate" [pressed]="kind() === one.kind" (click)="kind.set(one.kind)" />
       }
     </div>
     <mat-form-field class="min-w-52! flex-1 md:max-w-sm" subscriptSizing="dynamic">
       <mat-icon matPrefix aria-hidden="true">search</mat-icon>
-      <input matInput type="search" aria-label="Folder or file name" placeholder="Folder or file name" [(ngModel)]="search" />
+      <input matInput type="search" [attr.aria-label]="'filter.search' | translate" [placeholder]="'filter.search' | translate"
+        [(ngModel)]="search" />
     </mat-form-field>
-    <mat-checkbox [(ngModel)]="hideMerged">Hide merged sets</mat-checkbox>
-    <app-icon-button icon="refresh" tip="Ask Facet for its sets again" (click)="refresh()" />
+    <mat-checkbox [(ngModel)]="hideMerged">{{ 'filter.hide_merged' | translate }}</mat-checkbox>
+    <app-icon-button icon="refresh" [tip]="'filter.refresh' | translate" (click)="refresh()" />
     <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-      <span id="save-as">Save as</span>
+      <span id="save-as">{{ 'save.as' | translate }}</span>
       <mat-form-field class="w-36" subscriptSizing="dynamic">
         <mat-select aria-labelledby="save-as" [(ngModel)]="store.format">
           <mat-option value="jpeg">JPEG</mat-option>
-          <mat-option value="tiff">16-bit TIFF</mat-option>
+          <mat-option value="tiff">{{ 'save.tiff' | translate }}</mat-option>
         </mat-select>
       </mat-form-field>
       <span class="text-sm wrap-anywhere text-(--mat-sys-on-surface-variant)">
-        {{ store.saveTo() ? 'in ' + store.saveTo() : 'beside the original photos' }}
+        {{ store.saveTo() ? ('save.in' | translate: { folder: store.saveTo() }) : ('save.beside' | translate) }}
       </span>
     </div>
+    <app-language-menu class="ml-auto" />
   </header>
 
   <div role="alert" class="sticky top-0 z-10 bg-(--mat-sys-error-container) text-(--mat-sys-on-error-container) md:static">
@@ -47,10 +49,11 @@
   <div role="status">
     @if (!folders().length) {
       @if (store.sets().length) {
-        <p class="mt-6">No set matches.</p>
+        <p class="mt-6">{{ 'sets.no_match' | translate }}</p>
       } @else if (store.loaded()) {
-        <p class="mt-6">Facet has no brackets or panoramas yet. It finds them with
-          <code>facet.py --detect-brackets</code> and <code>--detect-panoramas</code>.</p>
+        <p class="mt-6">{{ 'sets.none' | translate }}</p>
+        <p class="mt-2"><code>facet.py --detect-brackets</code></p>
+        <p><code>facet.py --detect-panoramas</code></p>
       }
     }
   </div>

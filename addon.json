@@ -3,5 +3,5 @@
   "name": "facet-merge",
   "version": "0.1.0",
   "facet_api": 1,
-  "permissions": ["photos.read"]
+  "permissions": ["photos.read", "made_from.write"]
 }

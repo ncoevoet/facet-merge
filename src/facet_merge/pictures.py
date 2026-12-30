@@ -7,6 +7,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
+from facet_merge.texts import Text
+
 cv2.setNumThreads(max(1, cv2.getNumberOfCPUs() // 2))
 cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)  # it warns about every photo tag in a TIFF
 Image.MAX_IMAGE_PIXELS = 400_000_000
@@ -29,14 +31,14 @@ def read(path: Path) -> np.ndarray:
     except cv2.error:  # an empty file
         picture = None
     if picture is None:
-        raise PictureError(f"{path.name} cannot be read")
+        raise PictureError(Text("file.not_read", file=path.name))
     return picture
 
 
 def write(path: Path, picture: np.ndarray, compression: int = NOT_PACKED) -> None:
     done, data = cv2.imencode(path.suffix, picture, [cv2.IMWRITE_TIFF_COMPRESSION, compression])
     if not done:
-        raise PictureError(f"{path.name} cannot be written")
+        raise PictureError(Text("file.not_written", file=path.name))
     data.tofile(path)
 
 
@@ -54,7 +56,7 @@ def read_camera_picture(path: Path) -> np.ndarray:
             upright = ImageOps.exif_transpose(image)
             picture = _in_srgb(upright, profile) if profile else upright.convert("RGB")
     except (OSError, ValueError, ImageCms.PyCMSError, Image.DecompressionBombError) as error:
-        raise PictureError(f"{path.name} cannot be read: {error}") from error
+        raise PictureError(Text("file.not_read_because", file=path.name, reason=error)) from error
     return cv2.cvtColor(np.asarray(picture), cv2.COLOR_RGB2BGR).astype(np.uint16) * 257
 
 
@@ -75,14 +77,14 @@ def read_tiff(path: Path) -> np.ndarray:
     if picture.dtype == np.uint8:
         return read_camera_picture(path)
     if picture.dtype != np.uint16:
-        raise PictureError(f"{path.name} has neither 8 nor 16 bits per colour")
+        raise PictureError(Text("file.wrong_depth", file=path.name))
     try:
         with Image.open(path) as image:
             profile = image.info.get("icc_profile")
     except OSError as error:
-        raise PictureError(f"{path.name} cannot be read: {error}") from error
+        raise PictureError(Text("file.not_read_because", file=path.name, reason=error)) from error
     if profile and not _is_srgb(profile):
-        raise PictureError(f"{path.name} is a TIFF with 16 bits per colour that is not in sRGB. Save it as sRGB first.")
+        raise PictureError(Text("file.not_srgb", file=path.name))
     return cv2.cvtColor(picture, cv2.COLOR_GRAY2BGR) if picture.ndim == 2 else without_alpha(picture)
 
 

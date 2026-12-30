@@ -10,6 +10,8 @@ import sys
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from facet_merge.texts import Text
+
 APP = "facet-merge"
 HOME_ENV = "FACET_MERGE_HOME"
 RAW_ENDINGS = frozenset({".cr2", ".cr3", ".nef", ".arw", ".raf", ".rw2", ".dng", ".orf", ".srw", ".pef"})
@@ -75,17 +77,17 @@ def below(path: str, folder: str) -> list[str] | None:
 def local_path(path: str, folders: Mapping[str, str]) -> Path:
     """The file Facet calls ``path``, as this computer names it. The longest matching folder wins."""
     if ".." in _parts(path):
-        raise Unreachable(f"{path} is not a plain path")
+        raise Unreachable(Text("file.not_plain", file=path))
     for theirs in sorted(folders, key=lambda folder: len(_parts(folder)), reverse=True):
         rest = below(path, theirs)
         if rest is None:
             continue
         if sys.platform == "win32" and any("\\" in part or ":" in part for part in rest):
             # Letters of a name where Facet runs, but here they would lead to another folder or drive.
-            raise Unreachable(f"{path} has a name that Windows cannot open")
+            raise Unreachable(Text("file.windows_name", file=path))
         return Path(folders[theirs], *rest)
     if is_windows_path(path) != (sys.platform == "win32"):
-        raise Unreachable(f"{split(path)[0]} is a folder of another computer: name it under [folders] in the settings")
+        raise Unreachable(Text("file.other_computer", folder=split(path)[0]))
     return Path(path)
 
 
@@ -95,7 +97,7 @@ def _raws_in(folder: Path) -> dict[str, str]:
         with os.scandir(folder) as entries:
             raws = sorted((Path(e.name) for e in entries if Path(e.name).suffix.lower() in RAW_ENDINGS), reverse=True)
     except OSError as error:
-        raise Unreachable(f"{folder} cannot be read: {error.strerror}") from error
+        raise Unreachable(Text("file.not_read_because", file=folder, reason=error.strerror)) from error
     return {raw.stem.casefold(): raw.name for raw in raws}
 
 

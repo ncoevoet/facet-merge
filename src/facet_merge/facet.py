@@ -14,14 +14,26 @@ from typing import Any
 
 from facet_merge.programs import Stopped
 from facet_merge.sets import Frame, SetSummary
+from facet_merge.texts import Text
 
 TIMEOUT_S = 60
 TRIES = 5
 WINDOW_S = 60  # Facet counts the calls of the last minute
+MOST_SOURCES = 500  # that Facet takes in one call
+AWAY = "away"
 
 
 class FacetError(Exception):
-    """Facet refused a call, or cannot be reached."""
+    """Facet refused a call, with its ``code`` for that, or cannot be reached."""
+
+    def __init__(self, message: str, code: str = ""):
+        super().__init__(message)
+        self.code = code
+
+    @property
+    def passes(self) -> bool:
+        """Whether the same call can work a little later."""
+        return self.code in (AWAY, "library_busy", "rate_limited", "outcome_unknown")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -60,13 +72,12 @@ class Facet:
                 answer = json.load(response)
         except urllib.error.HTTPError as error:
             if error.code == 401:
-                raise FacetError("Facet refused the token. Is the add-on's manifest in place, "
-                                 "and are add-ons switched on?") from None
-            raise FacetError(f"Facet answered with HTTP {error.code}") from None
+                raise FacetError(Text("facet.token_refused")) from None
+            raise FacetError(Text("facet.http", code=error.code), AWAY if error.code >= 500 else "") from None
         except (OSError, ValueError, http.client.HTTPException) as error:  # the last: an answer that was cut short
-            raise FacetError(f"Facet cannot be reached at {self.url}: {error}") from error
+            raise FacetError(Text("facet.away", url=self.url, reason=error), AWAY) from error
         if "result" not in answer:
-            raise FacetError(str(answer.get("error", {}).get("message", "Facet refused the call")))
+            raise FacetError(answer.get("error", {}).get("message") or Text("facet.refused"))
         return answer["result"]["content"]
 
     def call(self, tool: str, stop: threading.Event | None = None, **arguments: Any) -> tuple[dict, bytes | None]:
@@ -85,7 +96,7 @@ class Facet:
                 break
             if stop.wait(min(float(answer.get("retry_after_s") or 5), 60)):
                 raise Stopped("Stopped")
-        raise FacetError(str(answer.get("message")))
+        raise FacetError(str(answer.get("message")), str(answer.get("error")))
 
     def _pages(self, fetch: Callable[[Any], tuple[dict, Any]], start: Any) -> list[dict]:
         """Every row of a paged tool. Reads it again from the start when the library changed in between."""
@@ -100,13 +111,14 @@ class Facet:
                 rows += page["rows"]
             else:
                 return rows
-        raise FacetError("The library keeps changing. Try again when Facet has finished its work.")
+        raise FacetError(Text("facet.changing"))
 
     def sets(self, stop: threading.Event | None = None) -> list[SetSummary]:
         def fetch(cursor):
             page, _ = self.call("list_sets", stop, cursor=cursor, limit=200)
             return page, page["next_cursor"]
-        found = {row["lead_path"]: SetSummary(row["kind"], row["lead_path"], row["frame_count"])
+        found = {row["lead_path"]: SetSummary(row["kind"], row["lead_path"], row["frame_count"],
+                                              tuple(row["photos_made"]))
                  for row in self._pages(fetch, "")}
         return list(found.values())
 
@@ -118,8 +130,26 @@ class Facet:
             return page, after if page["has_more"] and page["rows"] else None
         return [Frame.of(row) for row in self._pages(fetch, 0)]
 
+    def link(self, sources: list[str], name: str, stop: threading.Event | None = None) -> bool:
+        """Say that the photo ``name``, which lies beside the first source, was made from ``sources``.
+
+        Facet links them and scans the photo. False when it is busy: the same call later starts the scan.
+        """
+        first, *others = sources
+        for at in range(0, max(1, len(others)), MOST_SOURCES - 1):
+            answer, _ = self.call("link_made_from", stop, sources=[first, *others[at:at + MOST_SOURCES - 1]], name=name)
+        return not answer["scan"]["busy"]
+
+    def why_not_link(self) -> str:
+        """Why Facet does not let this token link photos, "" when it does. It has no photo with this path."""
+        try:
+            self.call("link_made_from", sources=["/"], name="a.jpg", remove=True)
+        except FacetError as error:
+            return "" if error.code == "not_found" else str(error)
+        return ""
+
     def thumbnail(self, path: str, size: int = 640, stop: threading.Event | None = None) -> bytes:
         _, image = self.call("get_thumbnail", stop, path=path, size=size)
         if image is None:
-            raise FacetError("Facet has no thumbnail of a frame")
+            raise FacetError(Text("facet.no_thumbnail"))
         return image

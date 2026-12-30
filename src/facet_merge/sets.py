@@ -9,8 +9,10 @@ from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
+from facet_merge.texts import Text
+
 BRACKET, PANORAMA, HDR_PANORAMA = "bracket", "panorama", "hdr_panorama"
-KIND_NAMES = {BRACKET: "Bracket", PANORAMA: "Panorama", HDR_PANORAMA: "HDR panorama"}
+KIND_NAMES = {BRACKET: Text("kind.bracket"), PANORAMA: Text("kind.panorama"), HDR_PANORAMA: Text("kind.hdr_panorama")}
 STACK_SIZES = (3, 5, 7, 2, 4)  # the usual first
 STACK_STEP_EV = 0.6  # the exposures of a stack differ at least this much
 _DATE = re.compile(r"(\d{4})[:-](\d\d)[:-](\d\d)[ T](\d\d:\d\d:\d\d)")
@@ -21,6 +23,7 @@ class SetSummary:
     kind: str
     lead: str
     frame_count: int
+    made: tuple[str, ...] = ()  # the photos Facet knows were made from this set, maybe on another computer
 
     @property
     def id(self) -> str:
